@@ -293,32 +293,49 @@ export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver 
     return r;
   }
 
-  /** The page a driving command targets: the last opened, else the first. */
-  private activePage(profileId: ProfileId): Page {
+  /** Resolve an explicit targetId, else fall back to the last opened / first page. */
+  private resolvePage(profileId: ProfileId, targetId?: string): Page {
+    if (targetId) return this.pageById(profileId, targetId);
     const r = this.require(profileId);
     const pages = r.context.pages();
     if (pages.length === 0) throw new Error(`Profile ${profileId} has no open page`);
     return pages[pages.length - 1]!;
   }
 
-  async navigate(profileId: ProfileId, url: string): Promise<{ url: string }> {
-    const page = this.activePage(profileId);
+  async navigate(profileId: ProfileId, url: string, targetId?: string): Promise<{ url: string }> {
+    const page = this.resolvePage(profileId, targetId);
     await page.goto(url);
     return { url: page.url() };
   }
 
-  async click(profileId: ProfileId, selector: string): Promise<{ ok: true }> {
-    await this.activePage(profileId).click(selector);
+  async click(profileId: ProfileId, selector: string, targetId?: string): Promise<{ ok: true }> {
+    await this.resolvePage(profileId, targetId).click(selector);
     return { ok: true };
   }
 
-  async type(profileId: ProfileId, selector: string, text: string): Promise<{ ok: true }> {
-    await this.activePage(profileId).fill(selector, text);
+  async type(
+    profileId: ProfileId,
+    selector: string,
+    text: string,
+    targetId?: string,
+  ): Promise<{ ok: true }> {
+    await this.resolvePage(profileId, targetId).fill(selector, text);
     return { ok: true };
   }
 
-  async extract(profileId: ProfileId): Promise<{ result: unknown }> {
-    const page = this.activePage(profileId);
+  async extract(
+    profileId: ProfileId,
+    targetId?: string,
+    opts?: { forceRender?: boolean },
+  ): Promise<{ result: unknown }> {
+    const page = this.resolvePage(profileId, targetId);
+    const visibility = await page.evaluate("document.visibilityState").catch(() => undefined);
+    const shouldForce =
+      opts?.forceRender === true || (opts?.forceRender === undefined && visibility === "hidden");
+    if (shouldForce) {
+      await page.screenshot({ type: "jpeg", quality: 1 }).catch(() => {});
+      await page.waitForTimeout(80);
+    }
     const result = {
       url: page.url(),
       title: await page.title(),
@@ -327,14 +344,25 @@ export class FirefoxBrowserDriver extends EventEmitter implements BrowserDriver 
     return { result };
   }
 
-  async screenshot(profileId: ProfileId): Promise<{ pngBase64: string }> {
-    const buf = await this.activePage(profileId).screenshot({ type: "png" });
+  async screenshot(profileId: ProfileId, targetId?: string): Promise<{ pngBase64: string }> {
+    const buf = await this.resolvePage(profileId, targetId).screenshot({ type: "png" });
     return { pngBase64: Buffer.from(buf).toString("base64") };
   }
 
   // ── Engine-neutral curated verbs, implemented natively (no CDP). ────────────
-  async evaluateJs(profileId: ProfileId, expression: string): Promise<unknown> {
-    const value = await this.activePage(profileId).evaluate(expression);
+  async evaluateJs(
+    profileId: ProfileId,
+    expression: string,
+    _sessionId?: string,
+    targetId?: string,
+    opts?: { forceRender?: boolean },
+  ): Promise<unknown> {
+    const page = this.resolvePage(profileId, targetId);
+    if (opts?.forceRender) {
+      await page.screenshot({ type: "jpeg", quality: 1 }).catch(() => {});
+      await page.waitForTimeout(80);
+    }
+    const value = await page.evaluate(expression);
     // Mirror the Chromium shape so shared consumers (e.g. the wait_for_* polls
     // that read `result.value`) work identically across engines.
     return { result: { value } };

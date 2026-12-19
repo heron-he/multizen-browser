@@ -45,6 +45,8 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
   private firefoxDriver: FirefoxBrowserDriver | null = null;
   /** profileId → the driver it launched on (bound at launch, cleared on close). */
   private readonly bindings = new Map<ProfileId, BrowserDriver>();
+  /** In-flight launch promises keyed by profileId so concurrent UI/MCP calls share one spawn. */
+  private readonly inFlightLaunches = new Map<ProfileId, Promise<LaunchedProfile>>();
 
   constructor(opts: EngineRouterOptions) {
     super();
@@ -107,19 +109,38 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
     return driver;
   }
 
-  async launch(profileId: ProfileId): Promise<LaunchedProfile> {
-    const bound = this.bindings.get(profileId);
-    if (bound) return bound.launch(profileId); // idempotent — already running
+  launch(profileId: ProfileId): Promise<LaunchedProfile> {
+    const inFlight = this.inFlightLaunches.get(profileId);
+    if (inFlight) return inFlight;
 
-    const engine = this.engineFor(profileId);
-    // Binary-gate the launch on this engine (idempotent; the Chromium driver
-    // also self-gates, the Firefox driver relies on this).
-    await this.engineRegistry.get(engine).ensure();
+    const existing = this.bindings.get(profileId);
+    if (existing?.isRunning(profileId)) return existing.launch(profileId); // idempotent
 
-    const driver = await this.driverForEngine(engine);
-    const result = await driver.launch(profileId);
-    this.bindings.set(profileId, driver);
-    return result;
+    const promise = (async () => {
+      const engine = this.engineFor(profileId);
+      // Binary-gate the launch on this engine (idempotent; the Chromium driver
+      // also self-gates, the Firefox driver relies on this).
+      await this.engineRegistry.get(engine).ensure();
+
+      const driver = await this.driverForEngine(engine);
+      // Bind BEFORE calling driver.launch() so that when the driver emits
+      // "running-changed" { kind: "launched" } synchronously before returning,
+      // isRunning(profileId) already resolves to true (avoids stale isRunning:false).
+      this.bindings.set(profileId, driver);
+      try {
+        return await driver.launch(profileId);
+      } catch (err) {
+        if (!driver.isRunning(profileId)) {
+          this.bindings.delete(profileId);
+        }
+        throw err;
+      }
+    })().finally(() => {
+      this.inFlightLaunches.delete(profileId);
+    });
+
+    this.inFlightLaunches.set(profileId, promise);
+    return promise;
   }
 
   async close(profileId: ProfileId): Promise<void> {
@@ -134,20 +155,29 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
     return driver ? driver.isRunning(profileId) : false;
   }
 
-  navigate(profileId: ProfileId, url: string): Promise<{ url: string }> {
-    return this.require(profileId).navigate(profileId, url);
+  navigate(profileId: ProfileId, url: string, targetId?: string): Promise<{ url: string }> {
+    return this.require(profileId).navigate(profileId, url, targetId);
   }
-  click(profileId: ProfileId, selector: string): Promise<{ ok: true }> {
-    return this.require(profileId).click(profileId, selector);
+  click(profileId: ProfileId, selector: string, targetId?: string): Promise<{ ok: true }> {
+    return this.require(profileId).click(profileId, selector, targetId);
   }
-  type(profileId: ProfileId, selector: string, text: string): Promise<{ ok: true }> {
-    return this.require(profileId).type(profileId, selector, text);
+  type(
+    profileId: ProfileId,
+    selector: string,
+    text: string,
+    targetId?: string,
+  ): Promise<{ ok: true }> {
+    return this.require(profileId).type(profileId, selector, text, targetId);
   }
-  extract(profileId: ProfileId): Promise<{ result: unknown }> {
-    return this.require(profileId).extract(profileId);
+  extract(
+    profileId: ProfileId,
+    targetId?: string,
+    opts?: { forceRender?: boolean },
+  ): Promise<{ result: unknown }> {
+    return this.require(profileId).extract(profileId, targetId, opts);
   }
-  screenshot(profileId: ProfileId): Promise<{ pngBase64: string }> {
-    return this.require(profileId).screenshot(profileId);
+  screenshot(profileId: ProfileId, targetId?: string): Promise<{ pngBase64: string }> {
+    return this.require(profileId).screenshot(profileId, targetId);
   }
   cdpSend(
     profileId: ProfileId,
@@ -155,19 +185,36 @@ export class EngineRouter extends EventEmitter implements BrowserDriver {
     params?: Record<string, unknown>,
     sessionId?: string,
     opts?: { safe?: boolean },
+    targetId?: string,
   ): Promise<unknown> {
     // Delegates to the bound driver: on a Camoufox profile that's the Firefox
     // driver, whose cdpSend throws "unsupported on this engine" (AC6).
-    return this.require(profileId).cdpSend(profileId, method, params, sessionId, opts);
+    return this.require(profileId).cdpSend(profileId, method, params, sessionId, opts, targetId);
   }
-  evaluateJs(profileId: ProfileId, expression: string, sessionId?: string): Promise<unknown> {
-    return this.require(profileId).evaluateJs(profileId, expression, sessionId);
+  evaluateJs(
+    profileId: ProfileId,
+    expression: string,
+    sessionId?: string,
+    targetId?: string,
+    opts?: { forceRender?: boolean },
+  ): Promise<unknown> {
+    return this.require(profileId).evaluateJs(profileId, expression, sessionId, targetId, opts);
   }
-  getCookies(profileId: ProfileId, urls: string[], sessionId?: string): Promise<unknown> {
-    return this.require(profileId).getCookies(profileId, urls, sessionId);
+  getCookies(
+    profileId: ProfileId,
+    urls: string[],
+    sessionId?: string,
+    targetId?: string,
+  ): Promise<unknown> {
+    return this.require(profileId).getCookies(profileId, urls, sessionId, targetId);
   }
-  setCookies(profileId: ProfileId, cookies: unknown[], sessionId?: string): Promise<unknown> {
-    return this.require(profileId).setCookies(profileId, cookies, sessionId);
+  setCookies(
+    profileId: ProfileId,
+    cookies: unknown[],
+    sessionId?: string,
+    targetId?: string,
+  ): Promise<unknown> {
+    return this.require(profileId).setCookies(profileId, cookies, sessionId, targetId);
   }
   listTabs(profileId: ProfileId, sessionId?: string): Promise<unknown> {
     return this.require(profileId).listTabs(profileId, sessionId);

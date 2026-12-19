@@ -39,14 +39,18 @@ export class MockBrowserDriver implements BrowserDriver {
     return this.running.has(profileId);
   }
 
-  async navigate(profileId: ProfileId, url: string): Promise<{ url: string }> {
+  async navigate(profileId: ProfileId, url: string, _targetId?: string): Promise<{ url: string }> {
     const r = this.running.get(profileId);
     if (!r) throw new Error("not running");
     r.url = url;
     return { url };
   }
 
-  async click(_profileId: ProfileId, _selector: string): Promise<{ ok: true }> {
+  async click(
+    _profileId: ProfileId,
+    _selector: string,
+    _targetId?: string,
+  ): Promise<{ ok: true }> {
     return { ok: true };
   }
 
@@ -54,11 +58,16 @@ export class MockBrowserDriver implements BrowserDriver {
     _profileId: ProfileId,
     _selector: string,
     _text: string,
+    _targetId?: string,
   ): Promise<{ ok: true }> {
     return { ok: true };
   }
 
-  async extract(_profileId: ProfileId): Promise<{ result: unknown }> {
+  async extract(
+    _profileId: ProfileId,
+    _targetId?: string,
+    _opts?: { forceRender?: boolean },
+  ): Promise<{ result: unknown }> {
     return {
       result: {
         note: "mock extraction — real implementation returns the page accessibility tree",
@@ -68,7 +77,7 @@ export class MockBrowserDriver implements BrowserDriver {
     };
   }
 
-  async screenshot(_profileId: ProfileId): Promise<{ pngBase64: string }> {
+  async screenshot(_profileId: ProfileId, _targetId?: string): Promise<{ pngBase64: string }> {
     return {
       pngBase64:
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
@@ -81,6 +90,7 @@ export class MockBrowserDriver implements BrowserDriver {
     params?: Record<string, unknown>,
     sessionId?: string,
     opts?: { safe?: boolean },
+    targetId?: string,
   ): Promise<unknown> {
     const r = this.running.get(profileId);
     if (!r) throw new Error("not running");
@@ -91,28 +101,60 @@ export class MockBrowserDriver implements BrowserDriver {
       method,
       params: params ?? {},
       sessionId: sessionId ?? null,
+      targetId: targetId ?? null,
       safe: opts?.safe ?? true,
     };
   }
 
   // Engine-neutral curated verbs — echo through the mock cdpSend so MCP clients
   // can exercise them without a real browser.
-  async evaluateJs(profileId: ProfileId, expression: string, sessionId?: string): Promise<unknown> {
+  async evaluateJs(
+    profileId: ProfileId,
+    expression: string,
+    sessionId?: string,
+    targetId?: string,
+    _opts?: { forceRender?: boolean },
+  ): Promise<unknown> {
     return this.cdpSend(
       profileId,
       "Runtime.evaluate",
       { expression, returnByValue: true },
       sessionId,
       { safe: true },
+      targetId,
     );
   }
 
-  async getCookies(profileId: ProfileId, urls: string[], sessionId?: string): Promise<unknown> {
-    return this.cdpSend(profileId, "Network.getCookies", { urls }, sessionId, { safe: true });
+  async getCookies(
+    profileId: ProfileId,
+    urls: string[],
+    sessionId?: string,
+    targetId?: string,
+  ): Promise<unknown> {
+    return this.cdpSend(
+      profileId,
+      "Network.getCookies",
+      { urls },
+      sessionId,
+      { safe: true },
+      targetId,
+    );
   }
 
-  async setCookies(profileId: ProfileId, cookies: unknown[], sessionId?: string): Promise<unknown> {
-    return this.cdpSend(profileId, "Network.setCookies", { cookies }, sessionId, { safe: true });
+  async setCookies(
+    profileId: ProfileId,
+    cookies: unknown[],
+    sessionId?: string,
+    targetId?: string,
+  ): Promise<unknown> {
+    return this.cdpSend(
+      profileId,
+      "Network.setCookies",
+      { cookies },
+      sessionId,
+      { safe: true },
+      targetId,
+    );
   }
 
   async listTabs(profileId: ProfileId, sessionId?: string): Promise<unknown> {

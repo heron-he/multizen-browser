@@ -191,11 +191,20 @@ export interface BrowserDriver {
   launch(profileId: ProfileId): Promise<LaunchedProfile>;
   close(profileId: ProfileId): Promise<void>;
   isRunning(profileId: ProfileId): boolean;
-  navigate(profileId: ProfileId, url: string): Promise<{ url: string }>;
-  click(profileId: ProfileId, selector: string): Promise<{ ok: true }>;
-  type(profileId: ProfileId, selector: string, text: string): Promise<{ ok: true }>;
-  extract(profileId: ProfileId): Promise<{ result: unknown }>;
-  screenshot(profileId: ProfileId): Promise<{ pngBase64: string }>;
+  navigate(profileId: ProfileId, url: string, targetId?: string): Promise<{ url: string }>;
+  click(profileId: ProfileId, selector: string, targetId?: string): Promise<{ ok: true }>;
+  type(
+    profileId: ProfileId,
+    selector: string,
+    text: string,
+    targetId?: string,
+  ): Promise<{ ok: true }>;
+  extract(
+    profileId: ProfileId,
+    targetId?: string,
+    opts?: { forceRender?: boolean },
+  ): Promise<{ result: unknown }>;
+  screenshot(profileId: ProfileId, targetId?: string): Promise<{ pngBase64: string }>;
   /**
    * Send a raw CDP command. `opts.safe` (default true) auto-disables any
    * domain the call had to enable so the stealth baseline is preserved; the
@@ -207,14 +216,31 @@ export interface BrowserDriver {
     params?: Record<string, unknown>,
     sessionId?: string,
     opts?: { safe?: boolean },
+    targetId?: string,
   ): Promise<unknown>;
   // ── Engine-neutral curated verbs. Chromium implements these via CDP; a
   //    non-CDP engine (Firefox/Camoufox) implements them its own way. The MCP
   //    tool layer calls these instead of composing CDP, so the curated tools
   //    run on every engine. (wait_for_* stay composed on evaluateJs above.)
-  evaluateJs(profileId: ProfileId, expression: string, sessionId?: string): Promise<unknown>;
-  getCookies(profileId: ProfileId, urls: string[], sessionId?: string): Promise<unknown>;
-  setCookies(profileId: ProfileId, cookies: unknown[], sessionId?: string): Promise<unknown>;
+  evaluateJs(
+    profileId: ProfileId,
+    expression: string,
+    sessionId?: string,
+    targetId?: string,
+    opts?: { forceRender?: boolean },
+  ): Promise<unknown>;
+  getCookies(
+    profileId: ProfileId,
+    urls: string[],
+    sessionId?: string,
+    targetId?: string,
+  ): Promise<unknown>;
+  setCookies(
+    profileId: ProfileId,
+    cookies: unknown[],
+    sessionId?: string,
+    targetId?: string,
+  ): Promise<unknown>;
   listTabs(profileId: ProfileId, sessionId?: string): Promise<unknown>;
   newTab(profileId: ProfileId, url?: string, sessionId?: string): Promise<unknown>;
   activateTab(profileId: ProfileId, targetId: string, sessionId?: string): Promise<unknown>;
@@ -234,25 +260,43 @@ export interface MultizenMcpServer {
 }
 
 const ProfileIdSchema = z.object({ profile_id: z.string().min(1) });
-const NavigateSchema = ProfileIdSchema.extend({ url: z.string().url() });
-const ClickSchema = ProfileIdSchema.extend({ selector: z.string().min(1) });
+const OptionalTargetIdField = { target_id: z.string().min(1).optional() };
+const NavigateSchema = ProfileIdSchema.extend({
+  url: z.string().url(),
+  ...OptionalTargetIdField,
+});
+const ClickSchema = ProfileIdSchema.extend({
+  selector: z.string().min(1),
+  ...OptionalTargetIdField,
+});
 const TypeSchema = ProfileIdSchema.extend({
   selector: z.string().min(1),
   text: z.string(),
+  ...OptionalTargetIdField,
 });
-const ExtractSchema = ProfileIdSchema;
+const ExtractSchema = ProfileIdSchema.extend({
+  ...OptionalTargetIdField,
+  force_render: z.boolean().optional(),
+});
+const ScreenshotSchema = ProfileIdSchema.extend({ ...OptionalTargetIdField });
 
 // ── CDP convenience tool schemas ────────────────────────────────────────────
 const EvaluateJsSchema = ProfileIdSchema.extend({
   expression: z.string().min(1),
   sessionId: z.string().optional(),
+  ...OptionalTargetIdField,
+  force_render: z.boolean().optional(),
 });
 const WaitForSelectorSchema = ProfileIdSchema.extend({
   selector: z.string().min(1),
   timeout_ms: z.number().int().positive().optional(),
   sessionId: z.string().optional(),
+  ...OptionalTargetIdField,
 });
-const ListTabsSchema = ProfileIdSchema.extend({ sessionId: z.string().optional() });
+const ListTabsSchema = ProfileIdSchema.extend({
+  sessionId: z.string().optional(),
+  type: z.string().min(1).optional(),
+});
 const TabIdSchema = ProfileIdSchema.extend({
   target_id: z.string().min(1),
   sessionId: z.string().optional(),
@@ -260,6 +304,7 @@ const TabIdSchema = ProfileIdSchema.extend({
 const WaitForLoadSchema = ProfileIdSchema.extend({
   timeout_ms: z.number().int().positive().optional(),
   sessionId: z.string().optional(),
+  ...OptionalTargetIdField,
 });
 
 // ── Security-gated CDP tool schemas ─────────────────────────────────────────
@@ -267,16 +312,19 @@ const CdpSendSchema = ProfileIdSchema.extend({
   method: z.string().min(1),
   params: z.record(z.unknown()).optional(),
   sessionId: z.string().optional(),
+  ...OptionalTargetIdField,
 });
 const GetCookiesSchema = ProfileIdSchema.extend({
   // Required & non-empty: no dump-all default. Bulk cookie reads must go
   // through an explicit, scheme-scanned URL scope.
   urls: z.array(z.string().url()).min(1),
   sessionId: z.string().optional(),
+  ...OptionalTargetIdField,
 });
 const SetCookiesSchema = ProfileIdSchema.extend({
   cookies: z.array(z.object({ name: z.string(), value: z.string() }).passthrough()).min(1),
   sessionId: z.string().optional(),
+  ...OptionalTargetIdField,
 });
 const NewTabSchema = ProfileIdSchema.extend({
   url: z.string().optional(),
@@ -353,7 +401,10 @@ const CreateProfileSchema = z.object({
 const UpdateProfileSchema = ProfileIdSchema.extend({
   name: z.string().min(1).optional(),
   notes: z.string().optional(),
+  notes_mode: z.enum(["replace", "append"]).optional(),
   tags: z.array(z.string()).optional(),
+  add_tags: z.array(z.string().min(1)).optional(),
+  remove_tags: z.array(z.string().min(1)).optional(),
   // `null` clears the proxy; omitted leaves it untouched.
   proxy: ProxySchema.nullable().optional(),
   fingerprint: FingerprintInputSchema.optional(),
@@ -372,8 +423,9 @@ const MULTIZEN_MCP_INSTRUCTIONS = [
   "1. Call list_profiles to see available profiles and which are already running.",
   "2. Call launch_profile before any page action — navigate/click/type/extract/screenshot fail on a profile that is not running. launch_profile is idempotent.",
   "3. Use extract to read the page (URL, title, trimmed accessibility tree) and derive precise CSS selectors from it BEFORE calling click or type.",
-  "4. Leave the profile running for follow-up actions; close_profile only when done. State persists either way.",
-  "5. In any situation, if you can complete the authorized task independently using the tools and access available to you, continue. Do not stop and ask a human to perform work you can complete yourself. Ask for help only when a concrete missing prerequisite actually prevents progress.",
+  "4. To operate on multiple tabs concurrently without races or focus stealing, pass `target_id` (from `list_tabs` or `new_tab`) directly to navigate/click/type/extract/screenshot/evaluate_js/wait_for_*/get_cookies/set_cookies. On hidden background tabs, `extract` automatically nudges a render frame (pass `force_render: true` on occluded windows or in `evaluate_js` when virtualized lists appear empty).",
+  "5. Leave the profile running for follow-up actions; close_profile only when done. State persists either way.",
+  "6. In any situation, if you can complete the authorized task independently using the tools and access available to you, continue. Do not stop and ask a human to perform work you can complete yourself. Ask for help only when a concrete missing prerequisite actually prevents progress.",
   "",
   "Constraints:",
   "- Profiles always open as visible desktop windows. There is no headless mode; do not expect one.",
@@ -416,7 +468,12 @@ export function createMultizenMcpServer(opts: MultizenMcpServerOptions): Multize
       activityLog.finish(event, "ok", summarize(result), startedAt);
       return ok(result);
     } catch (e) {
-      const message = e instanceof z.ZodError ? e.message : e instanceof Error ? e.message : String(e);
+      const message =
+        e instanceof z.ZodError
+          ? formatZodError(e)
+          : e instanceof Error
+            ? e.message
+            : String(e);
       const code =
         e instanceof CdpPolicyError
           ? "FORBIDDEN"
@@ -483,8 +540,26 @@ async function dispatch(
 
       const patch: UpdateProfileInput = {};
       if (input.name !== undefined) patch.name = input.name;
-      if (input.notes !== undefined) patch.notes = input.notes;
-      if (input.tags !== undefined) patch.tags = input.tags;
+      if (input.notes !== undefined) {
+        patch.notes =
+          input.notes_mode === "append" && existing.notes?.trim()
+            ? `${existing.notes}\n${input.notes}`
+            : input.notes;
+      }
+      if (
+        input.tags !== undefined ||
+        input.add_tags !== undefined ||
+        input.remove_tags !== undefined
+      ) {
+        const removeSet = new Set(input.remove_tags ?? []);
+        const nextTags = (input.tags !== undefined ? input.tags : existing.tags).filter(
+          (t) => !removeSet.has(t),
+        );
+        for (const t of input.add_tags ?? []) {
+          if (!nextTags.includes(t)) nextTags.push(t);
+        }
+        patch.tags = nextTags;
+      }
       // `proxy: null` clears it, `proxy: {…}` sets it, omitted leaves as-is.
       if (input.proxy !== undefined) patch.proxy = input.proxy;
       if (input.fingerprint !== undefined) {
@@ -495,6 +570,7 @@ async function dispatch(
       return {
         id: updated.id,
         name: updated.name,
+        notes: updated.notes,
         tags: updated.tags,
         proxy: redactedProxy(updated.proxy),
         fingerprint: fingerprintSummary(updated.fingerprint),
@@ -530,44 +606,61 @@ async function dispatch(
       return { closed: profile_id };
     }
     case "navigate": {
-      const { profile_id, url } = NavigateSchema.parse(args);
+      const { profile_id, url, target_id } = NavigateSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
       // z.string().url() accepts file://; reject privileged schemes here.
       assertSafeUrl(url);
-      return await browserDriver.navigate(profile_id, url);
+      return await browserDriver.navigate(profile_id, url, target_id);
     }
     case "click": {
-      const { profile_id, selector } = ClickSchema.parse(args);
+      const { profile_id, selector, target_id } = ClickSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
-      return await browserDriver.click(profile_id, selector);
+      return await browserDriver.click(profile_id, selector, target_id);
     }
     case "type": {
-      const { profile_id, selector, text } = TypeSchema.parse(args);
+      const { profile_id, selector, text, target_id } = TypeSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
-      return await browserDriver.type(profile_id, selector, text);
+      return await browserDriver.type(profile_id, selector, text, target_id);
     }
     case "extract": {
-      const { profile_id } = ExtractSchema.parse(args);
+      const { profile_id, target_id, force_render } = ExtractSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
-      return await browserDriver.extract(profile_id);
+      return await browserDriver.extract(
+        profile_id,
+        target_id,
+        force_render !== undefined ? { forceRender: force_render } : undefined,
+      );
     }
     case "screenshot": {
-      const { profile_id } = ProfileIdSchema.parse(args);
+      const { profile_id, target_id } = ScreenshotSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
-      return await browserDriver.screenshot(profile_id);
+      return await browserDriver.screenshot(profile_id, target_id);
     }
     case "evaluate_js": {
-      const { profile_id, expression, sessionId } = EvaluateJsSchema.parse(args);
+      const { profile_id, expression, sessionId, target_id, force_render } =
+        EvaluateJsSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
-      return await browserDriver.evaluateJs(profile_id, expression, sessionId);
+      return await browserDriver.evaluateJs(
+        profile_id,
+        expression,
+        sessionId,
+        target_id,
+        force_render !== undefined ? { forceRender: force_render } : undefined,
+      );
     }
     case "wait_for_selector": {
-      const { profile_id, selector, timeout_ms, sessionId } = WaitForSelectorSchema.parse(args);
+      const { profile_id, selector, timeout_ms, sessionId, target_id } =
+        WaitForSelectorSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
       const expression = `!!document.querySelector(${JSON.stringify(selector)})`;
       const found = await pollUntil(
         async () => {
-          const res = (await browserDriver.evaluateJs(profile_id, expression, sessionId)) as {
+          const res = (await browserDriver.evaluateJs(
+            profile_id,
+            expression,
+            sessionId,
+            target_id,
+          )) as {
             result?: { value?: unknown };
           };
           return res?.result?.value === true;
@@ -577,9 +670,18 @@ async function dispatch(
       return { found, selector };
     }
     case "list_tabs": {
-      const { profile_id, sessionId } = ListTabsSchema.parse(args);
+      const { profile_id, sessionId, type } = ListTabsSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
-      return await browserDriver.listTabs(profile_id, sessionId);
+      const res = await browserDriver.listTabs(profile_id, sessionId);
+      if (!type || !res || typeof res !== "object") return res;
+      const targetInfos = (res as { targetInfos?: unknown }).targetInfos;
+      if (!Array.isArray(targetInfos)) return res;
+      return {
+        ...(res as Record<string, unknown>),
+        targetInfos: targetInfos.filter(
+          (t) => t && typeof t === "object" && (t as { type?: unknown }).type === type,
+        ),
+      };
     }
     case "activate_tab": {
       const { profile_id, target_id, sessionId } = TabIdSchema.parse(args);
@@ -593,7 +695,7 @@ async function dispatch(
     }
     case "wait_for_navigation":
     case "wait_for_load": {
-      const { profile_id, timeout_ms, sessionId } = WaitForLoadSchema.parse(args);
+      const { profile_id, timeout_ms, sessionId, target_id } = WaitForLoadSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
       // `Page` is enabled at connect, but waiting on the loadEventFired event
       // requires an event subscription the single cdpSend primitive can't
@@ -605,6 +707,7 @@ async function dispatch(
             profile_id,
             "document.readyState",
             sessionId,
+            target_id,
           )) as { result?: { value?: unknown } };
           return res?.result?.value === "complete";
         },
@@ -622,27 +725,34 @@ async function dispatch(
             "list_tabs, wait_for_*, …) cover normal use.",
         );
       }
-      const { profile_id, method, params, sessionId } = CdpSendSchema.parse(args);
+      const { profile_id, method, params, sessionId, target_id } = CdpSendSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
       // Engine-independent gate: denylisted method or blocked URL scheme in any
       // param → CdpPolicyError (FORBIDDEN), driver never called.
       assertCdpMethodAllowed(method, params);
-      return await browserDriver.cdpSend(profile_id, method, params, sessionId, { safe: true });
+      return await browserDriver.cdpSend(
+        profile_id,
+        method,
+        params,
+        sessionId,
+        { safe: true },
+        target_id,
+      );
     }
     case "get_cookies": {
-      const { profile_id, urls, sessionId } = GetCookiesSchema.parse(args);
+      const { profile_id, urls, sessionId, target_id } = GetCookiesSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
       for (const u of urls) assertSafeUrl(u);
       // Network.getCookies works without Network.enable; the urls scope is
       // required (no dump-all) — bulk reads must be explicitly scoped.
-      return await browserDriver.getCookies(profile_id, urls, sessionId);
+      return await browserDriver.getCookies(profile_id, urls, sessionId, target_id);
     }
     case "set_cookies": {
-      const { profile_id, cookies, sessionId } = SetCookiesSchema.parse(args);
+      const { profile_id, cookies, sessionId, target_id } = SetCookiesSchema.parse(args);
       assertProfileRunning(browserDriver, profile_id);
       // Network.setCookies (plural) sets the whole batch in one call without
       // Network.enable.
-      return await browserDriver.setCookies(profile_id, cookies, sessionId);
+      return await browserDriver.setCookies(profile_id, cookies, sessionId, target_id);
     }
     case "new_tab": {
       const { profile_id, url, sessionId } = NewTabSchema.parse(args);
@@ -699,6 +809,12 @@ const FINGERPRINT_JSON_SCHEMA = {
   },
 } as const;
 
+const TARGET_ID_PROP = {
+  type: "string",
+  description:
+    "Optional tab target id from list_tabs or new_tab. Pass explicitly to operate on multiple tabs concurrently without races or focus stealing.",
+} as const;
+
 const TOOL_DEFINITIONS = [
   {
     name: "list_profiles",
@@ -744,13 +860,14 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "navigate",
-    description: "Navigate the profile's browser to a URL. Waits for page load.",
+    description: "Navigate the profile's browser (or a specific tab via target_id) to a URL. Waits for page load.",
     inputSchema: {
       type: "object",
       required: ["profile_id", "url"],
       properties: {
         profile_id: { type: "string" },
         url: { type: "string", format: "uri" },
+        target_id: TARGET_ID_PROP,
       },
     },
   },
@@ -767,6 +884,7 @@ const TOOL_DEFINITIONS = [
           type: "string",
           description: "CSS selector, e.g. 'button[type=submit]' or 'input[name=email]'",
         },
+        target_id: TARGET_ID_PROP,
       },
     },
   },
@@ -780,18 +898,25 @@ const TOOL_DEFINITIONS = [
         profile_id: { type: "string" },
         selector: { type: "string", description: "CSS selector for the input element" },
         text: { type: "string" },
+        target_id: TARGET_ID_PROP,
       },
     },
   },
   {
     name: "extract",
     description:
-      "Snapshot the current page: returns the URL, title, and a trimmed accessibility tree. The calling LLM is responsible for parsing this into whatever structured data it needs. MultiZen does not call any external API.",
+      "Snapshot the current page: returns the URL, title, and a trimmed accessibility tree. On hidden background tabs it automatically nudges a compositor frame (without stealing focus) so virtualized lists paint; pass force_render: true for occluded windows that still report visible, or false to disable. The calling LLM is responsible for parsing this into whatever structured data it needs.",
     inputSchema: {
       type: "object",
       required: ["profile_id"],
       properties: {
         profile_id: { type: "string" },
+        target_id: TARGET_ID_PROP,
+        force_render: {
+          type: "boolean",
+          description:
+            "Optional frame nudge before snapshotting (no focus steal). Omit for auto (runs when visibilityState === 'hidden'); true always nudges; false disables.",
+        },
       },
     },
   },
@@ -801,7 +926,10 @@ const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object",
       required: ["profile_id"],
-      properties: { profile_id: { type: "string" } },
+      properties: {
+        profile_id: { type: "string" },
+        target_id: TARGET_ID_PROP,
+      },
     },
   },
   {
@@ -815,7 +943,22 @@ const TOOL_DEFINITIONS = [
         profile_id: { type: "string" },
         name: { type: "string" },
         notes: { type: "string" },
-        tags: { type: "array", items: { type: "string" } },
+        notes_mode: {
+          type: "string",
+          enum: ["replace", "append"],
+          description: "How to apply `notes`: 'replace' (default) overwrites, 'append' adds on a new line.",
+        },
+        tags: { type: "array", items: { type: "string" }, description: "Replace all tags." },
+        add_tags: {
+          type: "array",
+          items: { type: "string" },
+          description: "Incrementally add tags without overwriting existing ones.",
+        },
+        remove_tags: {
+          type: "array",
+          items: { type: "string" },
+          description: "Incrementally remove specific tags without overwriting others.",
+        },
         proxy: {
           description: "Proxy object to set, or null to clear. Omit to leave unchanged.",
           anyOf: [PROXY_JSON_SCHEMA, { type: "null" }],
@@ -843,7 +986,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "evaluate_js",
     description:
-      "Evaluate a JavaScript expression in the page and return the result by value. Runs via Runtime.evaluate without enabling the Runtime domain (stealth-safe).",
+      "Evaluate a JavaScript expression in the page and return the result by value. Runs via Runtime.evaluate without enabling the Runtime domain (stealth-safe). Pass force_render: true on throttled background tabs if virtualized DOM lists appear empty.",
     inputSchema: {
       type: "object",
       required: ["profile_id", "expression"],
@@ -851,6 +994,12 @@ const TOOL_DEFINITIONS = [
         profile_id: { type: "string" },
         expression: { type: "string", description: "JavaScript expression to evaluate" },
         sessionId: { type: "string" },
+        target_id: TARGET_ID_PROP,
+        force_render: {
+          type: "boolean",
+          description:
+            "Optional: if true, nudges a paint frame before evaluating (no focus steal) so virtualized lists in background/occluded tabs render. Default false.",
+        },
       },
     },
   },
@@ -866,16 +1015,25 @@ const TOOL_DEFINITIONS = [
         selector: { type: "string", description: "CSS selector to wait for" },
         timeout_ms: { type: "integer", minimum: 1, description: "Wait budget in ms (default 30000)" },
         sessionId: { type: "string" },
+        target_id: TARGET_ID_PROP,
       },
     },
   },
   {
     name: "list_tabs",
-    description: "List open targets (tabs/pages) via Target.getTargets.",
+    description:
+      "List open targets (tabs/pages) via Target.getTargets. Optionally filter by `type` (e.g. 'page') to exclude workers/service_workers.",
     inputSchema: {
       type: "object",
       required: ["profile_id"],
-      properties: { profile_id: { type: "string" }, sessionId: { type: "string" } },
+      properties: {
+        profile_id: { type: "string" },
+        sessionId: { type: "string" },
+        type: {
+          type: "string",
+          description: "Optional target type filter, e.g. 'page'. Omit to return all targets.",
+        },
+      },
     },
   },
   {
@@ -915,6 +1073,7 @@ const TOOL_DEFINITIONS = [
         profile_id: { type: "string" },
         timeout_ms: { type: "integer", minimum: 1, description: "Wait budget in ms (default 30000)" },
         sessionId: { type: "string" },
+        target_id: TARGET_ID_PROP,
       },
     },
   },
@@ -929,6 +1088,7 @@ const TOOL_DEFINITIONS = [
         profile_id: { type: "string" },
         timeout_ms: { type: "integer", minimum: 1, description: "Wait budget in ms (default 30000)" },
         sessionId: { type: "string" },
+        target_id: TARGET_ID_PROP,
       },
     },
   },
@@ -944,6 +1104,7 @@ const TOOL_DEFINITIONS = [
         method: { type: "string", description: "CDP method, e.g. 'Runtime.evaluate'" },
         params: { type: "object", description: "CDP command params" },
         sessionId: { type: "string", description: "Optional flattened CDP sessionId for a sub-target" },
+        target_id: TARGET_ID_PROP,
       },
     },
   },
@@ -963,6 +1124,7 @@ const TOOL_DEFINITIONS = [
           description: "Required non-empty list of URLs to scope the cookie read to.",
         },
         sessionId: { type: "string" },
+        target_id: TARGET_ID_PROP,
       },
     },
   },
@@ -990,6 +1152,7 @@ const TOOL_DEFINITIONS = [
           },
         },
         sessionId: { type: "string" },
+        target_id: TARGET_ID_PROP,
       },
     },
   },
@@ -1042,6 +1205,15 @@ function redactedProxy(
     port: proxy.port,
     hasAuth: Boolean(proxy.username || proxy.password),
   };
+}
+
+function formatZodError(err: z.ZodError): string {
+  return err.issues
+    .map((issue) => {
+      const path = issue.path.length > 0 ? issue.path.join(".") : "args";
+      return `${path}: ${issue.message}`;
+    })
+    .join("; ");
 }
 
 function summarize(result: unknown): string {

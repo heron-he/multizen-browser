@@ -102,12 +102,15 @@ export class CdpSession {
    */
   private readonly connectEnabledDomains = new Set<string>(["Page"]);
   /**
-   * Per-domain refcount of enables performed by the safe `cdpSend` layer.
-   * Parallel safe calls share the count so they don't clobber each other's
-   * in-flight enable; the paired disable runs only when a domain's count
-   * falls back to 0.
+   * Per-session, per-domain refcount of enables performed by the safe `cdpSend`
+   * layer (keyed as `${sessionId ?? "root"}:${domain}`). Parallel safe calls
+   * across or within tabs share the count cleanly without clobbering each other.
    */
   private readonly safeEnableRefcount = new Map<string, number>();
+  /** Flattened CDP session cache: targetId -> sessionId for concurrent tab ops. */
+  private readonly targetSessions = new Map<string, string>();
+  /** In-flight attaches keyed by targetId so concurrent callers share one attach. */
+  private readonly attachingTargets = new Map<string, Promise<string>>();
 
   constructor(opts: CdpSessionOptions) {
     this.opts = opts;
@@ -118,6 +121,31 @@ export class CdpSession {
     const host = this.opts.host ?? "localhost";
     this.client = await CDP({ host, port: this.opts.port });
     const { Page } = this.client;
+    // Evict cached flattened sessions when tabs close or detach so concurrent
+    // callers never reuse a stale sessionId.
+    this.client.on("Target.detachedFromTarget", (params: { sessionId: string; targetId?: string }) => {
+      if (params.targetId) {
+        this.targetSessions.delete(params.targetId);
+      } else {
+        for (const [tid, sid] of this.targetSessions) {
+          if (sid === params.sessionId) this.targetSessions.delete(tid);
+        }
+      }
+      const prefix = `${params.sessionId}:`;
+      for (const key of this.safeEnableRefcount.keys()) {
+        if (key.startsWith(prefix)) this.safeEnableRefcount.delete(key);
+      }
+    });
+    this.client.on("Target.targetDestroyed", (params: { targetId: string }) => {
+      const sid = this.targetSessions.get(params.targetId);
+      this.targetSessions.delete(params.targetId);
+      if (sid) {
+        const prefix = `${sid}:`;
+        for (const key of this.safeEnableRefcount.keys()) {
+          if (key.startsWith(prefix)) this.safeEnableRefcount.delete(key);
+        }
+      }
+    });
     // Stealth-minimal connect. Anti-detect Chromium forks (CloakBrowser,
     // BotBrowser, Camoufox) DCHECK on most CDP enable commands because
     // they're automation-presence signals. We've reduced to just
@@ -139,9 +167,50 @@ export class CdpSession {
         // ignore
       }
     }
+    this.targetSessions.clear();
+    this.attachingTargets.clear();
+    this.safeEnableRefcount.clear();
     if (!this.client) return;
     await this.client.close();
     this.client = null;
+  }
+
+  /**
+   * Resolve a flattened CDP sessionId for a specific target tab.
+   * - If `explicitSessionId` is supplied, it wins directly.
+   * - If `targetId` is omitted, returns `undefined` (root connected session).
+   * - Otherwise attaches with `flatten: true` and caches the sessionId so
+   *   concurrent calls on the same tab reuse one session.
+   */
+  async resolveTargetSession(
+    targetId?: string,
+    explicitSessionId?: string,
+  ): Promise<string | undefined> {
+    if (explicitSessionId) return explicitSessionId;
+    if (!targetId) return undefined;
+
+    const cached = this.targetSessions.get(targetId);
+    if (cached) return cached;
+
+    const inFlight = this.attachingTargets.get(targetId);
+    if (inFlight) return inFlight;
+
+    const client = this.require();
+    const attachPromise = client.Target.attachToTarget({ targetId, flatten: true })
+      .then(({ sessionId }) => {
+        this.targetSessions.set(targetId, sessionId);
+        return sessionId;
+      })
+      .finally(() => {
+        this.attachingTargets.delete(targetId);
+      });
+
+    this.attachingTargets.set(targetId, attachPromise);
+    return attachPromise;
+  }
+
+  private refcountKey(sessionId: string | undefined, domain: string): string {
+    return `${sessionId ?? "root"}:${domain}`;
   }
 
   /**
@@ -200,31 +269,58 @@ export class CdpSession {
     // leaks the real IP via STUN even when the parent page is patched.
     const SETUP_TARGET_TYPES = new Set(["page", "iframe"]);
 
+    const TARGET_TIMEOUT_MS = 3000;
     try {
-      const targets = await Target.getTargets();
+      const targets = await withTimeout(
+        Target.getTargets(),
+        TARGET_TIMEOUT_MS,
+        "Target.getTargets timed out",
+      );
       for (const t of targets.targetInfos) {
         if (!SETUP_TARGET_TYPES.has(t.type)) continue;
-        const { sessionId } = await Target.attachToTarget({
-          targetId: t.targetId,
-          flatten: true,
-        });
-        await setup(buildSender(client, sessionId), {
-          isRoot: false,
-          type: t.type as "page" | "iframe",
-        }).catch(() => {});
+        try {
+          const { sessionId } = await withTimeout(
+            Target.attachToTarget({
+              targetId: t.targetId,
+              flatten: true,
+            }),
+            TARGET_TIMEOUT_MS,
+            `attachToTarget timed out for ${t.targetId}`,
+          );
+          if (t.type === "page") {
+            this.targetSessions.set(t.targetId, sessionId);
+          }
+          await withTimeout(
+            setup(buildSender(client, sessionId), {
+              isRoot: false,
+              type: t.type as "page" | "iframe",
+            }),
+            TARGET_TIMEOUT_MS,
+            `bootstrap setup timed out for ${t.targetId}`,
+          ).catch(() => {});
+        } catch {
+          // A single slow/frozen restored tab must never block browser launch.
+        }
       }
     } catch {
       // Best-effort — root is already covered.
     }
 
-    await Target.setAutoAttach({
-      autoAttach: true,
-      waitForDebuggerOnStart: true,
-      flatten: true,
-    });
+    await withTimeout(
+      Target.setAutoAttach({
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+      }),
+      TARGET_TIMEOUT_MS,
+      "Target.setAutoAttach timed out",
+    ).catch(() => {});
     client.on(
       "Target.attachedToTarget",
-      (params: { sessionId: string; targetInfo: { type: string } }) => {
+      (params: { sessionId: string; targetInfo: { type: string; targetId?: string } }) => {
+        if (params.targetInfo.type === "page" && params.targetInfo.targetId) {
+          this.targetSessions.set(params.targetInfo.targetId, params.sessionId);
+        }
         void (async () => {
           try {
             if (SETUP_TARGET_TYPES.has(params.targetInfo.type)) {
@@ -393,10 +489,12 @@ export class CdpSession {
     const dot = method.indexOf(".");
     const domain = dot > 0 ? method.slice(0, dot) : "";
     const isEnable = dot > 0 && method.slice(dot + 1) === "enable";
+    // `Page` is only pre-enabled on the root session during connect().
+    const isRootConnectDomain = !sessionId && this.connectEnabledDomains.has(domain);
     // A "tracked" enable is one the safe layer is responsible for undoing:
     // an allowlisted domain that wasn't already enabled at connect.
-    const tracked =
-      isEnable && SAFE_PAIRED_DISABLE_DOMAINS.has(domain) && !this.connectEnabledDomains.has(domain);
+    const tracked = isEnable && SAFE_PAIRED_DISABLE_DOMAINS.has(domain) && !isRootConnectDomain;
+    const rcKey = this.refcountKey(sessionId, domain);
 
     if (tracked && this.opts.engine === "cloakbrowser" && CLOAK_RISKY_ENABLE_DOMAINS.has(domain)) {
       throw new Error(
@@ -409,7 +507,7 @@ export class CdpSession {
     if (tracked) {
       // Increment BEFORE the call so a concurrent safe cdpSend sees the
       // in-flight enable and won't issue its own redundant disable.
-      this.safeEnableRefcount.set(domain, (this.safeEnableRefcount.get(domain) ?? 0) + 1);
+      this.safeEnableRefcount.set(rcKey, (this.safeEnableRefcount.get(rcKey) ?? 0) + 1);
     }
 
     try {
@@ -418,33 +516,87 @@ export class CdpSession {
       // Decrement in finally so an exception thrown after a successful enable
       // doesn't strand the domain enabled.
       if (tracked) {
-        const next = (this.safeEnableRefcount.get(domain) ?? 1) - 1;
+        const next = (this.safeEnableRefcount.get(rcKey) ?? 1) - 1;
         if (next <= 0) {
-          this.safeEnableRefcount.delete(domain);
+          this.safeEnableRefcount.delete(rcKey);
           await buildSender(client, sessionId)(`${domain}.disable`).catch(() => {
             // Domain may already be disabled / session gone — best effort.
           });
         } else {
-          this.safeEnableRefcount.set(domain, next);
+          this.safeEnableRefcount.set(rcKey, next);
         }
       }
     }
   }
 
-  async navigate(url: string, opts: { timeoutMs?: number } = {}): Promise<{ url: string; title: string }> {
+  async navigate(
+    url: string,
+    opts: { timeoutMs?: number; targetId?: string } = {},
+  ): Promise<{ url: string; title: string }> {
     const client = this.require();
-    const { Page } = client;
     const timeoutMs = opts.timeoutMs ?? 30000;
+    const sid = await this.resolveTargetSession(opts.targetId);
+    const send = buildSender(client, sid);
 
-    const navigated = Page.loadEventFired();
-    await Page.navigate({ url });
-    await withTimeout(navigated, timeoutMs, `Navigation to ${url} timed out after ${timeoutMs}ms`);
+    if (!sid) {
+      const navigated = client.Page.loadEventFired();
+      await client.Page.navigate({ url });
+      await withTimeout(navigated, timeoutMs, `Navigation to ${url} timed out after ${timeoutMs}ms`);
+    } else {
+      let prevHref: string | undefined;
+      try {
+        const cur = (await send("Runtime.evaluate", {
+          expression: "location.href",
+          returnByValue: true,
+        })) as { result?: { value?: unknown } };
+        if (typeof cur?.result?.value === "string") prevHref = cur.result.value;
+      } catch {
+        // ignore — proceed without previous href comparison
+      }
+      const navResult = (await send("Page.navigate", { url })) as { errorText?: string };
+      if (navResult?.errorText) {
+        throw new Error(`Navigation to ${url} failed: ${navResult.errorText}`);
+      }
+      // For flattened background tab sessions, poll readyState via Runtime.evaluate
+      // so we avoid enabling Page domain or colliding with root load events.
+      const deadline = Date.now() + timeoutMs;
+      const expectChange = prevHref !== undefined && prevHref !== url;
+      let sawTransition = !expectChange;
+      let loaded = false;
+      await sleep(80);
+      while (Date.now() < deadline) {
+        try {
+          const stateRes = (await send("Runtime.evaluate", {
+            expression: "JSON.stringify({ href: location.href, ready: document.readyState })",
+            returnByValue: true,
+          })) as { result?: { value?: unknown } };
+          const state = JSON.parse(stateRes?.result?.value as string) as {
+            href: string;
+            ready: string;
+          };
+          if (!sawTransition && (state.href !== prevHref || state.ready !== "complete")) {
+            sawTransition = true;
+          }
+          if (sawTransition && state.ready === "complete") {
+            loaded = true;
+            break;
+          }
+        } catch {
+          // Document context is swapping during navigation — counts as transition.
+          sawTransition = true;
+        }
+        await sleep(120);
+      }
+      if (!loaded) {
+        throw new Error(`Navigation to ${url} timed out after ${timeoutMs}ms`);
+      }
+    }
 
-    const result = await client.Runtime.evaluate({
+    const result = (await send("Runtime.evaluate", {
       expression: "JSON.stringify({ url: location.href, title: document.title })",
       returnByValue: true,
-    });
-    const value = result.result.value as string;
+    })) as { result?: { value?: unknown } };
+    const value = result.result?.value as string;
     return JSON.parse(value) as { url: string; title: string };
   }
 
@@ -456,9 +608,11 @@ export class CdpSession {
    * Desktop, the LLM should produce a selector from the snapshot
    * returned by `extract`.
    */
-  async click(selector: string): Promise<{ ok: true }> {
+  async click(selector: string, opts: { targetId?: string } = {}): Promise<{ ok: true }> {
     const client = this.require();
-    const result = await client.Runtime.evaluate({
+    const sid = await this.resolveTargetSession(opts.targetId);
+    const send = buildSender(client, sid);
+    const result = (await send("Runtime.evaluate", {
       expression: `(() => {
         const el = document.querySelector(${JSON.stringify(selector)});
         if (!el) return { ok: false };
@@ -467,27 +621,46 @@ export class CdpSession {
         return { ok: true, x: rect.left + rect.width/2, y: rect.top + rect.height/2 };
       })()`,
       returnByValue: true,
-    });
-    const v = result.result.value as { ok: boolean; x?: number; y?: number };
+    })) as { result?: { value?: unknown } };
+    const v = result.result?.value as { ok: boolean; x?: number; y?: number };
     if (!v.ok) throw new Error(`Element not found for selector: ${selector}`);
-    await this.dispatchMouseClick(v.x ?? 0, v.y ?? 0);
+    await this.dispatchMouseClick(v.x ?? 0, v.y ?? 0, sid);
     return { ok: true };
   }
 
-  private async dispatchMouseClick(x: number, y: number): Promise<void> {
+  private async dispatchMouseClick(x: number, y: number, sessionId?: string): Promise<void> {
     const client = this.require();
-    await client.Input.dispatchMouseEvent({ type: "mouseMoved", x, y });
-    await client.Input.dispatchMouseEvent({ type: "mousePressed", x, y, button: "left", clickCount: 1 });
-    await client.Input.dispatchMouseEvent({ type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    const send = buildSender(client, sessionId);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x,
+      y,
+      button: "left",
+      clickCount: 1,
+    });
+    await send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x,
+      y,
+      button: "left",
+      clickCount: 1,
+    });
   }
 
   /**
    * Type text into an element selected by CSS selector.
    */
-  async type(selector: string, text: string): Promise<{ ok: true }> {
+  async type(
+    selector: string,
+    text: string,
+    opts: { targetId?: string } = {},
+  ): Promise<{ ok: true }> {
     const client = this.require();
+    const sid = await this.resolveTargetSession(opts.targetId);
+    const send = buildSender(client, sid);
 
-    const focused = await client.Runtime.evaluate({
+    const focused = (await send("Runtime.evaluate", {
       expression: `(() => {
         const el = document.querySelector(${JSON.stringify(selector)});
         if (!el) return false;
@@ -495,16 +668,37 @@ export class CdpSession {
         return true;
       })()`,
       returnByValue: true,
-    });
-    if (!focused.result.value) {
+    })) as { result?: { value?: unknown } };
+    if (!focused.result?.value) {
       throw new Error(`Element not found for selector: ${selector}`);
     }
 
     for (const ch of text) {
-      await client.Input.dispatchKeyEvent({ type: "keyDown", text: ch });
-      await client.Input.dispatchKeyEvent({ type: "keyUp" });
+      await send("Input.dispatchKeyEvent", { type: "keyDown", text: ch });
+      await send("Input.dispatchKeyEvent", { type: "keyUp" });
     }
     return { ok: true };
+  }
+
+  /**
+   * Nudge Chromium to paint a compositor frame on a hidden/occluded tab without
+   * calling Page.bringToFront / stealing window focus. Virtualized lists (e.g.
+   * Outlook Web) often render empty until a frame paints. Uses a low-quality
+   * JPEG capture (already safe/domain-free on CloakBrowser), discards the bytes,
+   * and waits briefly for rAF/observers to flush.
+   */
+  private async forceRenderFrame(send: TargetSender): Promise<void> {
+    await send("Page.captureScreenshot", { format: "jpeg", quality: 1 }).catch(() => {
+      // Best-effort — never fail extract/evaluate_js solely due to render nudge.
+    });
+    await sleep(80);
+  }
+
+  async nudgeRender(opts: { targetId?: string; sessionId?: string } = {}): Promise<void> {
+    const client = this.require();
+    const sid = await this.resolveTargetSession(opts.targetId, opts.sessionId);
+    const send = buildSender(client, sid);
+    await this.forceRenderFrame(send);
   }
 
   /**
@@ -512,51 +706,84 @@ export class CdpSession {
    * The calling LLM is expected to parse this into whatever structured
    * shape it needs. MultiZen does not call any external API here.
    */
-  async extract(): Promise<{ result: ExtractContext }> {
-    const snapshot = await this.snapshot();
+  async extract(opts: { targetId?: string; forceRender?: boolean } = {}): Promise<{
+    result: ExtractContext;
+  }> {
+    const snapshot = await this.snapshot(opts);
     return { result: snapshot };
   }
 
-  async screenshot(): Promise<{ pngBase64: string }> {
+  async screenshot(opts: { targetId?: string } = {}): Promise<{ pngBase64: string }> {
     const client = this.require();
-    const { data } = await client.Page.captureScreenshot({ format: "png" });
+    const sid = await this.resolveTargetSession(opts.targetId);
+    const send = buildSender(client, sid);
+    const { data } = (await send("Page.captureScreenshot", { format: "png" })) as { data: string };
     return { pngBase64: data };
   }
 
-  async evaluate<T = unknown>(expression: string): Promise<T> {
+  async evaluate<T = unknown>(expression: string, opts: { targetId?: string } = {}): Promise<T> {
     const client = this.require();
-    const result = await client.Runtime.evaluate({ expression, returnByValue: true });
-    return result.result.value as T;
+    const sid = await this.resolveTargetSession(opts.targetId);
+    const send = buildSender(client, sid);
+    const result = (await send("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+    })) as { result?: { value?: unknown } };
+    return result.result?.value as T;
   }
 
-  async snapshot(): Promise<ExtractContext> {
+  async snapshot(opts: { targetId?: string; forceRender?: boolean } = {}): Promise<ExtractContext> {
     const client = this.require();
-    const { Accessibility, Runtime } = client;
+    const sid = await this.resolveTargetSession(opts.targetId);
+    const send = buildSender(client, sid);
 
-    const meta = await Runtime.evaluate({
-      expression: "JSON.stringify({ url: location.href, title: document.title })",
+    const meta = (await send("Runtime.evaluate", {
+      expression:
+        "JSON.stringify({ url: location.href, title: document.title, visibility: document.visibilityState })",
       returnByValue: true,
-    });
-    const { url, title } = JSON.parse(meta.result.value as string) as { url: string; title: string };
+    })) as { result?: { value?: unknown } };
+    const { url, title, visibility } = JSON.parse(meta.result?.value as string) as {
+      url: string;
+      title: string;
+      visibility?: string;
+    };
+
+    // Auto-nudge a frame on hidden tabs unless the caller explicitly opted out
+    // with forceRender: false. Passing forceRender: true always nudges (helps
+    // occluded windows on macOS that still report visibilityState === 'visible').
+    const shouldForce =
+      opts.forceRender === true || (opts.forceRender === undefined && visibility === "hidden");
+    if (shouldForce) {
+      await this.forceRenderFrame(send);
+    }
 
     // Enable Accessibility only for the duration of this snapshot —
     // keeping it enabled globally is a stealth-build DCHECK trigger.
+    // Refcounted per session so concurrent extract() calls stay safe.
+    const rcKey = this.refcountKey(sid, "Accessibility");
+    this.safeEnableRefcount.set(rcKey, (this.safeEnableRefcount.get(rcKey) ?? 0) + 1);
     let fullTree: { nodes: unknown[] };
     try {
-      await Accessibility.enable();
-      fullTree = await Accessibility.getFullAXTree();
+      await send("Accessibility.enable");
+      fullTree = (await send("Accessibility.getFullAXTree")) as { nodes: unknown[] };
     } finally {
-      await Accessibility.disable().catch(() => {});
+      const next = (this.safeEnableRefcount.get(rcKey) ?? 1) - 1;
+      if (next <= 0) {
+        this.safeEnableRefcount.delete(rcKey);
+        await send("Accessibility.disable").catch(() => {});
+      } else {
+        this.safeEnableRefcount.set(rcKey, next);
+      }
     }
     const accessibilityTree = trimAccessibilityTree(fullTree.nodes as unknown as RawAxNode[]);
 
     let textContent: string | undefined;
     if (accessibilityTree.length === 0) {
-      const text = await Runtime.evaluate({
+      const text = (await send("Runtime.evaluate", {
         expression: "document.body && document.body.innerText.slice(0, 8000)",
         returnByValue: true,
-      });
-      textContent = (text.result.value as string) ?? undefined;
+      })) as { result?: { value?: unknown } };
+      textContent = (text.result?.value as string) ?? undefined;
     }
 
     return { url, title, accessibilityTree, textContent };
@@ -644,6 +871,10 @@ function trimAccessibilityTree(rawNodes: RawAxNode[]): AccessibilityNode[] {
   }
 
   return roots.flatMap((r) => walk(r, 0));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {

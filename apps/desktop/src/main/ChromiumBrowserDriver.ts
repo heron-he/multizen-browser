@@ -280,6 +280,21 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
       console.warn("[multizen] failed to clean Singleton locks:", (e as Error).message);
     });
 
+    // Fail fast with actionable details if a live orphan Chromium process is
+    // already holding this profile's user-data-dir (instead of spawning a
+    // second process that stalls on SingletonLock until CDP times out).
+    const orphanProcs = await inspectProcessesUsingDataDir(browserDataDir);
+    if (orphanProcs.length > 0) {
+      const details = orphanProcs
+        .map((p) => (p.port ? `pid ${p.pid} (port ${p.port})` : `pid ${p.pid}`))
+        .join(", ");
+      const mainPid = orphanProcs.find((p) => p.port)?.pid ?? orphanProcs[0]!.pid;
+      throw new Error(
+        `Profile ${profileId} data-dir is already held by live Chromium process(es): ${details} ` +
+          `(${browserDataDir}). Terminate it gracefully (kill -TERM ${mainPid}) to preserve session tabs, then retry launch.`,
+      );
+    }
+
     // macOS records app crashes and on next launch shows
     // "Reopen windows from previous crash?" modal via NSPersistentUIRestorer.
     // CloakBrowser's stealth patches DCHECK on unexpected modal dialogs
@@ -615,91 +630,9 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     const startedAt = new Date().toISOString();
     const cdpEndpoint = `http://127.0.0.1:${port}`;
 
-    // Per-target CDP bootstrap. CloakBrowser applies fingerprint / timezone
-    // / UA / UA-CH / WebRTC / screen patches natively in C++ via its
-    // --fingerprint-* flags, so we deliberately do NOT layer CDP Emulation
-    // or JS preloads on top — double-patching produces cross-layer
-    // disagreements (e.g. a CDP UA string vs the native UA-CH brand list)
-    // that composite scorers flag as "Masking detected".
-    //
-    // LOCALE is the one exception: CloakBrowser ships no native locale switch
-    // (its --fingerprint-* set has timezone but no locale/language, verified
-    // against the binary) and macOS ignores --lang, so without this nothing
-    // sets the renderer's ICU default locale and Intl.*.resolvedOptions()
-    // .locale leaks the host locale (a th-TH persona reports en-US). This
-    // fills a gap rather than shadowing a patch. navigator.language(s) come
-    // from --accept-lang and stay untouched.
-    await session
-      .bootstrapTargets(async (send) => {
-        try {
-          await send("Emulation.setLocaleOverride", { locale: fp.locale });
-        } catch (e) {
-          const msg = (e as Error).message;
-          if (!/already in effect/i.test(msg)) {
-            console.error("[multizen] setLocaleOverride (cloakbrowser) failed:", e);
-          }
-        }
-        // Diagnostic: capture what the page actually sees AFTER overrides.
-        // Logs once per session — if browserscan reports "Different browser
-        // name", these values tell us whether our override landed.
-        try {
-          const probe = await send<{
-            result?: { value?: string };
-          }>("Runtime.evaluate", {
-            expression: `JSON.stringify({
-              ua: navigator.userAgent,
-              brands: navigator.userAgentData ? navigator.userAgentData.brands : null,
-              platform: navigator.platform,
-              tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
-              icuLocale: Intl.DateTimeFormat().resolvedOptions().locale,
-              calendar: Intl.DateTimeFormat().resolvedOptions().calendar,
-              lang: navigator.language,
-              langs: navigator.languages,
-              deviceMemory: navigator.deviceMemory,
-              hardwareConcurrency: navigator.hardwareConcurrency,
-              hasRTCPC: typeof window.RTCPeerConnection !== "undefined",
-            })`,
-            returnByValue: true,
-          });
-          const value = probe?.result?.value;
-          // Diagnostic only — gated behind MULTIZEN_DEBUG so it doesn't spam the
-          // console on every launch (it also fires a few times as the context settles).
-          if (value && process.env.MULTIZEN_DEBUG)
-            console.log("[multizen] post-bootstrap probe:", value);
-        } catch (e) {
-          // Non-fatal — diagnostic only.
-          void e;
-        }
-      })
-      .catch((e: unknown) => {
-        console.error("[multizen] CDP bootstrap failed:", e);
-      });
-
-    // Wire the companion's "Add to MultiZen" channel for this profile — scoped
-    // to Web Store pages only (the host polls a DOM attribute there, never on
-    // the user's normal browsing). The CDP session is profile-scoped, so any
-    // signal belongs to this profileId — no cross-profile ambiguity.
-    if (this.onCompanionInstall) {
-      void session.watchUrlForBinding({
-        urlIncludes: "chromewebstore.google.com",
-        onPayload: (payload) => {
-          try {
-            const parsed = JSON.parse(payload) as { id?: string };
-            if (parsed.id) this.onCompanionInstall?.(profileId, parsed.id);
-          } catch {
-            // ignore malformed payloads
-          }
-        },
-      });
-    }
-
-    // Watch for "no more page targets" via CDP. On macOS Chrome stays alive
-    // after the last window closes (standard Mac app lifecycle) — the spawned
-    // process keeps running with zero windows. We poll /json/list and force-
-    // kill the child when that happens, which then fires child.on('exit') and
-    // emits the running-changed event.
-    // Latch so the 1s watcher signals termination + shuts down exactly once,
-    // not on every tick while pages stay at zero during the ~1.5–4s wind-down.
+    // Track the live process and exit handler BEFORE running per-target CDP
+    // bootstrap so a slow/frozen restored tab can never leave Chromium untracked
+    // as an orphan or hang close()/quit.
     let signalledClose = false;
     const windowWatcher = createWindowWatcher(port, startedAt, () => {
       if (signalledClose) return;
@@ -737,6 +670,80 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
         this.emit("running-changed", { kind: "closed", profileId, reason: "external-exit" });
       }
     });
+
+    // Per-target CDP bootstrap (bounded by 8s overall so heavy restored tabs
+    // can never strand the UI on "Launching…"). CloakBrowser applies
+    // fingerprint / timezone / UA / UA-CH / WebRTC / screen patches natively
+    // in C++ via its --fingerprint-* flags; LOCALE is the one exception.
+    await withTimeout(
+      session
+        .bootstrapTargets(async (send) => {
+          try {
+            await send("Emulation.setLocaleOverride", { locale: fp.locale });
+          } catch (e) {
+            const msg = (e as Error).message;
+            if (!/already in effect/i.test(msg)) {
+              console.error("[multizen] setLocaleOverride (cloakbrowser) failed:", e);
+            }
+          }
+          // Diagnostic probe — only run when MULTIZEN_DEBUG is set so normal
+          // launches never block on Runtime.evaluate in every restored tab.
+          if (process.env.MULTIZEN_DEBUG) {
+            try {
+              const probe = await send<{
+                result?: { value?: string };
+              }>("Runtime.evaluate", {
+                expression: `JSON.stringify({
+                  ua: navigator.userAgent,
+                  brands: navigator.userAgentData ? navigator.userAgentData.brands : null,
+                  platform: navigator.platform,
+                  tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                  icuLocale: Intl.DateTimeFormat().resolvedOptions().locale,
+                  calendar: Intl.DateTimeFormat().resolvedOptions().calendar,
+                  lang: navigator.language,
+                  langs: navigator.languages,
+                  deviceMemory: navigator.deviceMemory,
+                  hardwareConcurrency: navigator.hardwareConcurrency,
+                  hasRTCPC: typeof window.RTCPeerConnection !== "undefined",
+                })`,
+                returnByValue: true,
+              });
+              const value = probe?.result?.value;
+              if (value) console.log("[multizen] post-bootstrap probe:", value);
+            } catch (e) {
+              void e;
+            }
+          }
+        })
+        .catch((e: unknown) => {
+          console.error("[multizen] CDP bootstrap failed:", e);
+        }),
+      8000,
+    );
+
+    // Wire the companion's "Add to MultiZen" channel for this profile — scoped
+    // to Web Store pages only (the host polls a DOM attribute there, never on
+    // the user's normal browsing). The CDP session is profile-scoped, so any
+    // signal belongs to this profileId — no cross-profile ambiguity.
+    if (this.onCompanionInstall) {
+      void session.watchUrlForBinding({
+        urlIncludes: "chromewebstore.google.com",
+        onPayload: (payload) => {
+          try {
+            const parsed = JSON.parse(payload) as { id?: string };
+            if (parsed.id) this.onCompanionInstall?.(profileId, parsed.id);
+          } catch {
+            // ignore malformed payloads
+          }
+        },
+      });
+    }
+
+    // If the browser exited while bootstrapTargets was running, don't emit a
+    // bogus "launched" event that would briefly show a dead profile as running.
+    if (this.running.get(profileId) !== record) {
+      throw new Error(`Chromium exited during launch for profile ${profileId}`);
+    }
 
     this.emit("running-changed", { kind: "launched", profileId });
     return { id: profileId, cdpEndpoint, pid, startedAt };
@@ -779,32 +786,41 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     return this.running.has(profileId);
   }
 
-  async navigate(profileId: ProfileId, url: string): Promise<{ url: string }> {
+  async navigate(profileId: ProfileId, url: string, targetId?: string): Promise<{ url: string }> {
     const session = this.requireSession(profileId);
-    const result = await session.navigate(url);
+    const result = await session.navigate(url, { targetId });
     return { url: result.url };
   }
 
-  async click(profileId: ProfileId, selector: string): Promise<{ ok: true }> {
+  async click(profileId: ProfileId, selector: string, targetId?: string): Promise<{ ok: true }> {
     const session = this.requireSession(profileId);
-    await session.click(selector);
+    await session.click(selector, { targetId });
     return { ok: true };
   }
 
-  async type(profileId: ProfileId, selector: string, text: string): Promise<{ ok: true }> {
+  async type(
+    profileId: ProfileId,
+    selector: string,
+    text: string,
+    targetId?: string,
+  ): Promise<{ ok: true }> {
     const session = this.requireSession(profileId);
-    await session.type(selector, text);
+    await session.type(selector, text, { targetId });
     return { ok: true };
   }
 
-  async extract(profileId: ProfileId): Promise<{ result: unknown }> {
+  async extract(
+    profileId: ProfileId,
+    targetId?: string,
+    opts?: { forceRender?: boolean },
+  ): Promise<{ result: unknown }> {
     const session = this.requireSession(profileId);
-    return session.extract();
+    return session.extract({ targetId, forceRender: opts?.forceRender });
   }
 
-  async screenshot(profileId: ProfileId): Promise<{ pngBase64: string }> {
+  async screenshot(profileId: ProfileId, targetId?: string): Promise<{ pngBase64: string }> {
     const session = this.requireSession(profileId);
-    return session.screenshot();
+    return session.screenshot({ targetId });
   }
 
   async cdpSend(
@@ -813,31 +829,67 @@ export class ChromiumBrowserDriver extends EventEmitter implements BrowserDriver
     params?: Record<string, unknown>,
     sessionId?: string,
     opts?: { safe?: boolean },
+    targetId?: string,
   ): Promise<unknown> {
     const session = this.requireSession(profileId);
-    return session.cdpSend(method, params, sessionId, opts);
+    const resolvedSessionId = await session.resolveTargetSession(targetId, sessionId);
+    return session.cdpSend(method, params, resolvedSessionId, opts);
   }
 
   // ── Engine-neutral curated verbs. These CDP compositions were moved down
   //    from the MCP dispatch layer (server.ts) so the same tools can run on a
   //    non-CDP engine. Each needs no domain enable, preserving the stealth
   //    baseline. ────────────────────────────────────────────────────────────
-  async evaluateJs(profileId: ProfileId, expression: string, sessionId?: string): Promise<unknown> {
+  async evaluateJs(
+    profileId: ProfileId,
+    expression: string,
+    sessionId?: string,
+    targetId?: string,
+    opts?: { forceRender?: boolean },
+  ): Promise<unknown> {
+    if (opts?.forceRender) {
+      await this.requireSession(profileId).nudgeRender({ targetId, sessionId });
+    }
     return this.cdpSend(
       profileId,
       "Runtime.evaluate",
       { expression, returnByValue: true },
       sessionId,
       { safe: true },
+      targetId,
     );
   }
 
-  async getCookies(profileId: ProfileId, urls: string[], sessionId?: string): Promise<unknown> {
-    return this.cdpSend(profileId, "Network.getCookies", { urls }, sessionId, { safe: true });
+  async getCookies(
+    profileId: ProfileId,
+    urls: string[],
+    sessionId?: string,
+    targetId?: string,
+  ): Promise<unknown> {
+    return this.cdpSend(
+      profileId,
+      "Network.getCookies",
+      { urls },
+      sessionId,
+      { safe: true },
+      targetId,
+    );
   }
 
-  async setCookies(profileId: ProfileId, cookies: unknown[], sessionId?: string): Promise<unknown> {
-    return this.cdpSend(profileId, "Network.setCookies", { cookies }, sessionId, { safe: true });
+  async setCookies(
+    profileId: ProfileId,
+    cookies: unknown[],
+    sessionId?: string,
+    targetId?: string,
+  ): Promise<unknown> {
+    return this.cdpSend(
+      profileId,
+      "Network.setCookies",
+      { cookies },
+      sessionId,
+      { safe: true },
+      targetId,
+    );
   }
 
   async listTabs(profileId: ProfileId, sessionId?: string): Promise<unknown> {
@@ -1017,24 +1069,38 @@ async function gracefulShutdown(r: RunningProcess): Promise<void> {
   await waitForPidDeath(pid, 2000);
 }
 
-/** All PIDs whose command line holds `--user-data-dir=<dataDir>` (main browser
- *  + helpers). Exact substring match — no regex pitfalls with path chars. */
-async function pidsUsingDataDir(dataDir: string): Promise<number[]> {
+interface DataDirProcess {
+  pid: number;
+  port?: number;
+}
+
+/** All live processes whose command line holds `--user-data-dir=<dataDir>` (main
+ *  browser + helpers), along with any `--remote-debugging-port` found on the
+ *  command line. Exact substring match — no regex pitfalls with path chars. */
+async function inspectProcessesUsingDataDir(dataDir: string): Promise<DataDirProcess[]> {
   const needle = `--user-data-dir=${dataDir}`;
   try {
     const { stdout } = await execFileP("ps", ["-Ao", "pid=,command="]);
-    const pids: number[] = [];
+    const procs: DataDirProcess[] = [];
     for (const line of stdout.split("\n")) {
       // Require a boundary after the dir (a following arg, or end of line) so
       // this profile's dir can't prefix-match a longer sibling's data-dir.
       if (!line.includes(`${needle} `) && !line.endsWith(needle)) continue;
       const pid = Number.parseInt(line.trimStart(), 10);
-      if (Number.isFinite(pid) && pid > 0 && pid !== process.pid) pids.push(pid);
+      if (!Number.isFinite(pid) || pid <= 0 || pid === process.pid) continue;
+      const portMatch = /--remote-debugging-port=(\d+)/.exec(line);
+      const port = portMatch ? Number.parseInt(portMatch[1]!, 10) : undefined;
+      procs.push({ pid, port: Number.isFinite(port) ? port : undefined });
     }
-    return pids;
+    return procs;
   } catch {
     return [];
   }
+}
+
+async function pidsUsingDataDir(dataDir: string): Promise<number[]> {
+  const procs = await inspectProcessesUsingDataDir(dataDir);
+  return procs.map((p) => p.pid);
 }
 
 /** SIGKILL every process still holding `dataDir`. Final safety net so a Stop
