@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, shell } from "electron";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
@@ -19,7 +19,12 @@ import {
   type ActivityEvent,
   type ActivityLog,
 } from "@multizen/mcp-server";
-import { SettingsStore, defaultSettingsPath, type AppSettings } from "@multizen/settings-store";
+import {
+  SettingsStore,
+  defaultSettingsPath,
+  type AppSettings,
+  type ThemeMode,
+} from "@multizen/settings-store";
 import { LinuxSandboxManager, describeSandboxReason } from "./linuxSandbox";
 import type {
   EngineUpdateStatus,
@@ -97,19 +102,40 @@ let extensionsService: ExtensionsService;
 const recentCompanionInstalls = new Set<string>();
 let activityLog: ActivityLog;
 let settingsStore: SettingsStore;
+import type { McpServerStatus } from "../shared/ipc.ts";
+
 let httpTransport: HttpTransport | null = null;
 let mcpAuthToken: string | null = null;
+let mcpLastError: string | null = null;
 let cachedSettings: AppSettings | null = null;
+
+const WINDOW_BG_DARK = "#0a0b0f";
+const WINDOW_BG_LIGHT = "#f4f5f9";
+
+function resolveWindowBackground(theme: ThemeMode): string {
+  if (theme === "light") return WINDOW_BG_LIGHT;
+  if (theme === "dark") return WINDOW_BG_DARK;
+  return nativeTheme.shouldUseDarkColors ? WINDOW_BG_DARK : WINDOW_BG_LIGHT;
+}
+
+function applyNativeTheme(theme: ThemeMode): void {
+  nativeTheme.themeSource = theme;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBackgroundColor(resolveWindowBackground(theme));
+  }
+}
 
 function createWindow(): void {
   const iconPath = resolveAppIcon();
+  const initialTheme: ThemeMode = cachedSettings?.theme ?? "dark";
+  nativeTheme.themeSource = initialTheme;
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
     minWidth: 900,
     minHeight: 600,
     titleBarStyle: "hiddenInset",
-    backgroundColor: "#0a0b0f",
+    backgroundColor: resolveWindowBackground(initialTheme),
     icon: iconPath ?? undefined,
     webPreferences: {
       preload: join(__dirname, "../preload/index.mjs"),
@@ -126,6 +152,20 @@ function createWindow(): void {
       void shell.openExternal(url);
     }
     return { action: "deny" };
+  });
+
+  // Block unexpected top-level navigation away from the bundled app / dev server.
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    const devOrigin = process.env.ELECTRON_RENDERER_URL
+      ? new URL(process.env.ELECTRON_RENDERER_URL).origin
+      : null;
+    const isAllowed = devOrigin ? url.startsWith(devOrigin) : url.startsWith("file://");
+    if (!isAllowed) {
+      event.preventDefault();
+      if (url.startsWith("https://") || url.startsWith("http://")) {
+        void shell.openExternal(url);
+      }
+    }
   });
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -382,28 +422,112 @@ app.whenReady().then(async () => {
   // the user to click "Test proxy" or relaunch.
   void backfillProxyCountries();
 
+  const checkMcpHttp = async (): Promise<McpServerStatus> => {
+    const port = cachedSettings?.mcpHttpPort ?? 7777;
+    const running = httpTransport !== null;
+    const url = running ? `http://127.0.0.1:${port}` : null;
+    let healthy = false;
+    let error: string | null = mcpLastError;
+
+    if (running && url) {
+      try {
+        const res = await fetch(`${url}/healthz`, {
+          headers: mcpAuthToken ? { Authorization: `Bearer ${mcpAuthToken}` } : undefined,
+          signal: AbortSignal.timeout(2000),
+        });
+        if (res.ok) {
+          const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+          healthy = data?.ok === true;
+          error = healthy ? null : "Health check returned unexpected response";
+        } else {
+          error = `Health check failed with HTTP ${res.status}`;
+        }
+      } catch (e) {
+        error = `Health check failed: ${e instanceof Error ? e.message : String(e)}`;
+      }
+      mcpLastError = error;
+    }
+
+    const status: McpServerStatus = {
+      running,
+      healthy,
+      url,
+      port,
+      authToken: running ? mcpAuthToken : null,
+      lastError: error,
+      checkedAt: new Date().toISOString(),
+    };
+    return status;
+  };
+
+  let mcpStarting: Promise<McpServerStatus> | null = null;
+  const startMcpHttp = async (): Promise<McpServerStatus> => {
+    if (httpTransport) {
+      const status = await checkMcpHttp();
+      sendToRenderer("mcp:status", status);
+      return status;
+    }
+    if (mcpStarting) return mcpStarting;
+
+    mcpStarting = (async () => {
+      try {
+        const port = cachedSettings?.mcpHttpPort ?? 7777;
+        // Require a bearer token so only clients that hold the locally-stored
+        // secret (not a random local process, not a DNS-rebinding web page) can
+        // drive the browser-control tools. Generated + persisted 0600 on first run.
+        mcpAuthToken = loadOrCreateMcpToken(userData);
+        const transport = new HttpTransport({
+          port,
+          authToken: mcpAuthToken,
+        });
+        // Streamable HTTP builds a fresh MCP server per request; give it a factory
+        // that reuses the same profileManager/browserDriver AND the shared
+        // activityLog, so every transport's tool calls land in the one live feed.
+        await transport.start(
+          () => createMultizenMcpServer({ profileManager, browserDriver, activityLog }).server,
+        );
+        httpTransport = transport;
+        mcpLastError = null;
+      } catch (e) {
+        // Port collision is non-fatal — record error so the UI surfaces it.
+        const msg = e instanceof Error ? e.message : String(e);
+        process.stderr.write(`MCP HTTP transport failed to start: ${msg}\n`);
+        httpTransport = null;
+        mcpLastError = msg;
+      }
+      const status = await checkMcpHttp();
+      sendToRenderer("mcp:status", status);
+      return status;
+    })().finally(() => {
+      mcpStarting = null;
+    });
+
+    return mcpStarting;
+  };
+
+  const stopMcpHttp = async (): Promise<McpServerStatus> => {
+    if (mcpStarting) {
+      await mcpStarting.catch(() => {});
+    }
+    const transport = httpTransport;
+    httpTransport = null;
+    if (transport) {
+      await transport.stop().catch(() => {});
+    }
+    mcpLastError = null;
+    const status = await checkMcpHttp();
+    sendToRenderer("mcp:status", status);
+    return status;
+  };
+
+  const restartMcpHttp = async (): Promise<McpServerStatus> => {
+    await stopMcpHttp();
+    return startMcpHttp();
+  };
+
   // Optional embedded HTTP+SSE transport so external Cursor/Claude can connect
   if (cachedSettings.mcpHttpEnabled) {
-    try {
-      // Require a bearer token so only clients that hold the locally-stored
-      // secret (not a random local process, not a DNS-rebinding web page) can
-      // drive the browser-control tools. Generated + persisted 0600 on first run.
-      mcpAuthToken = loadOrCreateMcpToken(userData);
-      httpTransport = new HttpTransport({
-        port: cachedSettings.mcpHttpPort,
-        authToken: mcpAuthToken,
-      });
-      // Streamable HTTP builds a fresh MCP server per request; give it a factory
-      // that reuses the same profileManager/browserDriver AND the shared
-      // activityLog, so every transport's tool calls land in the one live feed.
-      await httpTransport.start(
-        () => createMultizenMcpServer({ profileManager, browserDriver, activityLog }).server,
-      );
-    } catch (e) {
-      // Port collision is non-fatal — log and continue
-      process.stderr.write(`MCP HTTP transport failed to start: ${String(e)}\n`);
-      httpTransport = null;
-    }
+    await startMcpHttp();
   }
 
   // Profile IPC
@@ -455,7 +579,11 @@ app.whenReady().then(async () => {
   // Settings IPC
   ipcMain.handle("settings:get", () => settingsStore.load());
   ipcMain.handle("settings:update", async (_e, patch: Partial<AppSettings>) => {
+    const prevTheme = cachedSettings?.theme;
     cachedSettings = await settingsStore.update(patch);
+    if (patch.theme !== undefined && cachedSettings.theme !== prevTheme) {
+      applyNativeTheme(cachedSettings.theme);
+    }
     // Let the updaters react to their auto-update toggles without a restart.
     updater?.onSettingsChanged();
     engineUpdater?.onSettingsChanged();
@@ -761,10 +889,27 @@ app.whenReady().then(async () => {
     // Surfaced so the in-app panel can show a ready-to-paste client config.
     mcpAuthToken: httpTransport ? mcpAuthToken : null,
     appVersion: app.getVersion(),
+    electronVersion: process.versions.electron,
     platform: process.platform,
   }));
 
+  // MCP HTTP control & health check
+  ipcMain.handle("mcp:status", async () => {
+    const status = await checkMcpHttp();
+    sendToRenderer("mcp:status", status);
+    return status;
+  });
+  ipcMain.handle("mcp:start", () => startMcpHttp());
+  ipcMain.handle("mcp:stop", () => stopMcpHttp());
+  ipcMain.handle("mcp:restart", () => restartMcpHttp());
+
   createWindow();
+
+  nativeTheme.on("updated", () => {
+    if ((cachedSettings?.theme ?? "dark") === "system" && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setBackgroundColor(resolveWindowBackground("system"));
+    }
+  });
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

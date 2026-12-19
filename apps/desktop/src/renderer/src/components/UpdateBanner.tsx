@@ -88,8 +88,8 @@ function Bar({ children, tone }: { children: ReactNode; tone: "brand" | "info" }
         background:
           tone === "brand"
             ? "linear-gradient(90deg, rgba(99,102,241,0.16), rgba(168,85,247,0.14), rgba(236,72,153,0.12))"
-            : "rgba(15,16,22,0.95)",
-        boxShadow: "inset 0 -1px 0 0 rgba(255,255,255,0.08)",
+            : "var(--mz-bg-update-info)",
+        boxShadow: "inset 0 -1px 0 0 var(--mz-border-strong)",
       }}
     >
       {children}
@@ -119,7 +119,7 @@ function BannerButton({
       style={
         primary
           ? { background: "linear-gradient(90deg, #6366f1, #a855f7)" }
-          : { boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.12)" }
+          : { boxShadow: "inset 0 0 0 1px var(--mz-border-max)" }
       }
       {...rest}
     >

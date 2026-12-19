@@ -277,10 +277,10 @@ function StagingExtensions({
                 key={ext.id}
                 type="button"
                 onClick={() => upsert({ ...ext, enabled: true })}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition-colors hover:bg-white/[0.05]"
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition-colors mz-hover-surface"
                 style={{
-                  background: "rgba(255,255,255,0.03)",
-                  boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
+                  background: "var(--mz-bg-surface-3)",
+                  boxShadow: "inset 0 0 0 1px var(--mz-border)",
                 }}
               >
                 <ExtIcon id={ext.id} ext={ext} profileId={null} />
@@ -319,8 +319,8 @@ function ExtRow({
     <div
       className="flex items-center gap-2.5 px-3 py-2 rounded-lg"
       style={{
-        background: "rgba(255,255,255,0.03)",
-        boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
+        background: "var(--mz-bg-surface-3)",
+        boxShadow: "inset 0 0 0 1px var(--mz-border)",
       }}
     >
       <ExtIcon id={ext.id} ext={ext} profileId={profileId} />
@@ -368,8 +368,7 @@ function AddRow({
           value={url}
           onChange={(e) => onUrl(e.target.value)}
           placeholder="Chrome Web Store URL or extension ID"
-          className="flex-1 px-2.5 h-9 rounded-lg bg-white/[0.03] text-[12px] text-slate-200 placeholder:text-slate-600 outline-none focus:bg-white/[0.05] transition-colors"
-          style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)" }}
+          className="flex-1 px-2.5 h-9 rounded-lg mz-input-surface text-[12px] text-slate-200 placeholder:text-slate-600 outline-none transition-colors"
         />
         <button
           type="button"

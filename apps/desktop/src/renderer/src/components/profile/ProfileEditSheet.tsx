@@ -289,11 +289,10 @@ export function ProfileEditSheet({ profile, isRunning = false, onSaved }: Props)
                     <select
                       value={form.proxyType}
                       onChange={(e) => update("proxyType", e.target.value as "http" | "socks5")}
-                      className="w-full px-2.5 h-9 rounded-lg bg-white/[0.03] text-[12px] text-slate-200 outline-none"
-                      style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)" }}
+                      className="w-full px-2.5 h-9 rounded-lg mz-input-surface text-[12px] text-slate-200 outline-none"
                     >
-                      <option value="http">HTTP</option>
-                      <option value="socks5">SOCKS5</option>
+                      <option value="http" style={{ background: "var(--mz-bg-select-option)", color: "var(--mz-text-primary)" }}>HTTP</option>
+                      <option value="socks5" style={{ background: "var(--mz-bg-select-option)", color: "var(--mz-text-primary)" }}>SOCKS5</option>
                     </select>
                   </Field>
                   <Field label="Host">

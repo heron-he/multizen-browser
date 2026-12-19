@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { BrowserEngine } from "@multizen/types";
 
@@ -15,9 +15,11 @@ export type { BrowserEngine };
  */
 export type LinuxSandboxState = "unset" | "declined" | "unsupported";
 
+export type ThemeMode = "dark" | "light" | "system";
+
 export interface AppSettings {
-  /** Theme — "dark" only for now, kept for forward compatibility */
-  theme: "dark";
+  /** UI color theme */
+  theme: ThemeMode;
   /** Whether to spawn local MCP HTTP server on app start */
   mcpHttpEnabled: boolean;
   /** Port for MCP HTTP server */
@@ -67,6 +69,59 @@ const DEFAULTS: AppSettings = {
   linuxSandboxState: "unset",
 };
 
+function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
+  const merged: AppSettings = { ...DEFAULTS, ...raw };
+  if (merged.theme !== "dark" && merged.theme !== "light" && merged.theme !== "system") {
+    merged.theme = DEFAULTS.theme;
+  }
+  if (typeof merged.mcpHttpEnabled !== "boolean") {
+    merged.mcpHttpEnabled = DEFAULTS.mcpHttpEnabled;
+  }
+  if (
+    typeof merged.mcpHttpPort !== "number" ||
+    !Number.isInteger(merged.mcpHttpPort) ||
+    merged.mcpHttpPort < 1 ||
+    merged.mcpHttpPort > 65535
+  ) {
+    merged.mcpHttpPort = DEFAULTS.mcpHttpPort;
+  }
+  if (merged.browserEngine !== "cloakbrowser" && merged.browserEngine !== "camoufox") {
+    merged.browserEngine = DEFAULTS.browserEngine;
+  }
+  if (typeof merged.autoUpdate !== "boolean") {
+    merged.autoUpdate = DEFAULTS.autoUpdate;
+  }
+  if (typeof merged.engineAutoUpdate !== "boolean") {
+    merged.engineAutoUpdate = DEFAULTS.engineAutoUpdate;
+  }
+  if (typeof merged.usageReporting !== "boolean") {
+    merged.usageReporting = DEFAULTS.usageReporting;
+  }
+  if (
+    merged.linuxSandboxState !== "unset" &&
+    merged.linuxSandboxState !== "declined" &&
+    merged.linuxSandboxState !== "unsupported"
+  ) {
+    merged.linuxSandboxState = DEFAULTS.linuxSandboxState;
+  }
+  return merged;
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (existsSync(tmpPath)) unlinkSync(tmpPath);
+    } catch {
+      /* ignore cleanup failure */
+    }
+    throw err;
+  }
+}
+
 export class SettingsStore {
   private readonly jsonPath: string;
   private cache: AppSettings | null = null;
@@ -89,35 +144,16 @@ export class SettingsStore {
       }
     }
 
-    const merged: AppSettings = { ...DEFAULTS, ...raw };
-    if (merged.browserEngine !== "cloakbrowser" && merged.browserEngine !== "camoufox") {
-      merged.browserEngine = DEFAULTS.browserEngine;
-    }
-    if (typeof merged.autoUpdate !== "boolean") {
-      merged.autoUpdate = DEFAULTS.autoUpdate;
-    }
-    if (typeof merged.engineAutoUpdate !== "boolean") {
-      merged.engineAutoUpdate = DEFAULTS.engineAutoUpdate;
-    }
-    if (typeof merged.usageReporting !== "boolean") {
-      merged.usageReporting = DEFAULTS.usageReporting;
-    }
-    if (
-      merged.linuxSandboxState !== "unset" &&
-      merged.linuxSandboxState !== "declined" &&
-      merged.linuxSandboxState !== "unsupported"
-    ) {
-      merged.linuxSandboxState = DEFAULTS.linuxSandboxState;
-    }
+    const merged = normalizeSettings(raw);
     this.cache = merged;
     return merged;
   }
 
   async update(patch: Partial<AppSettings>): Promise<AppSettings> {
     const current = await this.load();
-    const next = { ...current, ...patch };
+    const next = normalizeSettings({ ...current, ...patch });
+    writeJsonAtomic(this.jsonPath, next);
     this.cache = next;
-    writeFileSync(this.jsonPath, JSON.stringify(next, null, 2), "utf8");
     return next;
   }
 }

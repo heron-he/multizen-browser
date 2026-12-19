@@ -3,6 +3,7 @@ import { Cube } from "../atoms";
 
 interface Props {
   onCreate: (name: string, tags: string[]) => Promise<void>;
+  onSkip: () => void;
 }
 
 const DEFAULT_NAME = "My first profile";
@@ -17,7 +18,7 @@ const DEFAULT_NAME = "My first profile";
  * "Not now" leaves it off. The final step asks for one thing, a name; tags /
  * proxy / fingerprint are editable later from the profile panel.
  */
-export function FirstRun({ onCreate }: Props): JSX.Element {
+export function FirstRun({ onCreate, onSkip }: Props): JSX.Element {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   // Pre-filled with the default. The input below auto-selects on focus,
   // so the user can hit Enter to accept or just start typing to replace.
@@ -29,6 +30,20 @@ export function FirstRun({ onCreate }: Props): JSX.Element {
   function chooseTelemetry(enabled: boolean): void {
     setTelemetry(enabled);
     setStep(3);
+  }
+
+  async function skip(persistTelemetry: boolean): Promise<void> {
+    if (persistTelemetry) {
+      setBusy(true);
+      try {
+        await window.multizen.settings.update({ usageReporting: telemetry });
+      } catch {
+        /* leave the default (off) */
+      } finally {
+        setBusy(false);
+      }
+    }
+    onSkip();
   }
 
   async function submit(): Promise<void> {
@@ -51,7 +66,7 @@ export function FirstRun({ onCreate }: Props): JSX.Element {
     <div
       className="fixed inset-0 z-50 flex flex-col items-center justify-center"
       style={{
-        background: "#0a0b0f",
+        background: "var(--mz-bg-app)",
         padding: 48,
         overflow: "hidden",
       }}
@@ -72,6 +87,24 @@ export function FirstRun({ onCreate }: Props): JSX.Element {
         }}
       />
 
+      {/* One-click skip — lets users jump straight into the app from any step. */}
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void skip(step === 3)}
+        className="no-drag btn-ghost text-[12px]"
+        style={{
+          position: "absolute",
+          top: 16,
+          right: 20,
+          zIndex: 2,
+          padding: "6px 12px",
+          borderRadius: 9,
+        }}
+      >
+        Skip setup
+      </button>
+
       {/* Halo */}
       <div
         aria-hidden
@@ -80,7 +113,7 @@ export function FirstRun({ onCreate }: Props): JSX.Element {
           width: 600,
           height: 600,
           borderRadius: "50%",
-          background: "radial-gradient(circle, rgba(168,85,247,0.10), transparent 70%)",
+          background: "radial-gradient(circle, var(--mz-first-run-halo), transparent 70%)",
           top: "50%",
           left: "50%",
           transform: "translate(-50%, -50%)",
@@ -191,19 +224,29 @@ export function FirstRun({ onCreate }: Props): JSX.Element {
                   if (e.key === "Enter" && !busy) void submit();
                 }}
                 placeholder={DEFAULT_NAME}
-                className="w-full px-4 py-3 rounded-xl bg-white/[0.03] text-[14px] text-slate-100 placeholder:text-slate-600 outline-none focus:bg-white/[0.05] transition-colors mono"
-                style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)" }}
+                className="w-full px-4 py-3 rounded-xl mz-input-surface text-[14px] text-slate-100 placeholder:text-slate-600 outline-none transition-colors mono"
               />
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void submit()}
-              className="btn-brand text-[13px] mt-2"
-              style={{ padding: "10px 16px", borderRadius: 11 }}
-            >
-              {busy ? "Creating…" : "Create profile"}
-            </button>
+            <div className="flex items-center gap-2.5 mt-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void submit()}
+                className="btn-brand text-[13px]"
+                style={{ padding: "10px 16px", borderRadius: 11 }}
+              >
+                {busy ? "Creating…" : "Create profile"}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void skip(true)}
+                className="btn-ghost text-[13px]"
+                style={{ padding: "10px 16px", borderRadius: 11 }}
+              >
+                Skip for now
+              </button>
+            </div>
           </>
         )}
 
@@ -216,7 +259,7 @@ export function FirstRun({ onCreate }: Props): JSX.Element {
                 width: i === step ? 22 : 6,
                 height: 6,
                 borderRadius: 3,
-                background: i === step ? "linear-gradient(90deg, #a855f7, #ec4899)" : "rgba(255,255,255,0.08)",
+                background: i === step ? "linear-gradient(90deg, #a855f7, #ec4899)" : "var(--mz-border-strong)",
                 transition: "width 240ms cubic-bezier(0.2,0.8,0.2,1)",
               }}
             />

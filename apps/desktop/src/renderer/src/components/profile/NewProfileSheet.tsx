@@ -221,11 +221,8 @@ export function NewProfileSheet({ onCancel, onCreated, onDirtyChange }: Props): 
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Optional — what this profile is for"
                   rows={3}
-                  className="w-full px-2.5 py-2 rounded-lg bg-white/[0.03] text-[12px] text-slate-200 placeholder:text-slate-600 outline-none focus:bg-white/[0.05] transition-colors resize-none"
-                  style={{
-                    boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)",
-                    fontFamily: "var(--font-sans)",
-                  }}
+                  className="w-full px-2.5 py-2 rounded-lg mz-input-surface text-[12px] text-slate-200 placeholder:text-slate-600 outline-none transition-colors resize-none"
+                  style={{ fontFamily: "var(--font-sans)" }}
                 />
               </Field>
             </div>
@@ -260,11 +257,10 @@ export function NewProfileSheet({ onCancel, onCreated, onDirtyChange }: Props): 
                         onChange={(e) =>
                           setProxy((p) => ({ ...p, type: e.target.value as "http" | "socks5" }))
                         }
-                        className="w-full px-2.5 h-9 rounded-lg bg-white/[0.03] text-[12px] text-slate-200 outline-none"
-                        style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)" }}
+                        className="w-full px-2.5 h-9 rounded-lg mz-input-surface text-[12px] text-slate-200 outline-none"
                       >
-                        <option value="http">HTTP</option>
-                        <option value="socks5">SOCKS5</option>
+                        <option value="http" style={{ background: "var(--mz-bg-select-option)", color: "var(--mz-text-primary)" }}>HTTP</option>
+                        <option value="socks5" style={{ background: "var(--mz-bg-select-option)", color: "var(--mz-text-primary)" }}>SOCKS5</option>
                       </select>
                     </Field>
                     <Field label="Host">
@@ -361,7 +357,7 @@ export function NewProfileSheet({ onCancel, onCreated, onDirtyChange }: Props): 
       {/* Action bar — always visible below the rail + content. */}
       <div
         className="shrink-0 flex items-center gap-3 px-5 py-3"
-        style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}
+        style={{ borderTop: "1px solid var(--mz-border)" }}
       >
         <div className="flex-1 min-w-0 text-[11px] leading-snug text-red-400">
           {error}

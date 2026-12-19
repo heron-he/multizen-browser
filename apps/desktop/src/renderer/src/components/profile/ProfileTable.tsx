@@ -6,6 +6,8 @@ interface Props {
   profiles: TileData[];
   /** Profiles in the terminating phase (winding down, not yet exited). */
   closingIds?: Set<string>;
+  /** Profiles currently launching. */
+  launchingIds?: Set<string>;
   onSelect: (id: string) => void;
   onLaunch: (id: string) => Promise<void> | void;
   onStop: (id: string) => Promise<void> | void;
@@ -18,12 +20,13 @@ interface Props {
  * exact template — that's the only way to keep them aligned.
  */
 export const PROFILE_TABLE_GRID_TEMPLATE =
-  "minmax(220px, 1.5fr) 110px minmax(140px, 1fr) 100px minmax(160px, 1fr) 120px";
+  "minmax(180px, 1.3fr) 96px minmax(100px, 0.8fr) minmax(120px, 1.1fr) 88px minmax(130px, 0.9fr) 116px";
 
 const COLUMNS: ReadonlyArray<{ label: string; align?: "left" | "right" }> = [
   { label: "Name" },
   { label: "Status" },
   { label: "Tags" },
+  { label: "Notes" },
   { label: "Last opened" },
   { label: "Proxy" },
   { label: "", align: "right" },
@@ -32,6 +35,7 @@ const COLUMNS: ReadonlyArray<{ label: string; align?: "left" | "right" }> = [
 export function ProfileTable({
   profiles,
   closingIds,
+  launchingIds,
   onSelect,
   onLaunch,
   onStop,
@@ -42,8 +46,8 @@ export function ProfileTable({
     <div
       className="rounded-xl overflow-hidden"
       style={{
-        background: "rgba(255,255,255,0.02)",
-        boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.05)",
+        background: "var(--mz-bg-surface-1)",
+        boxShadow: "inset 0 0 0 1px var(--mz-border-soft)",
       }}
     >
       {/* Header */}
@@ -52,9 +56,9 @@ export function ProfileTable({
         className="grid items-center gap-3 px-4 py-2 sticky top-0 z-10"
         style={{
           gridTemplateColumns: PROFILE_TABLE_GRID_TEMPLATE,
-          background: "rgba(10,11,15,0.92)",
+          background: "var(--mz-bg-table-header)",
           backdropFilter: "blur(12px)",
-          borderBottom: "1px solid rgba(255,255,255,0.06)",
+          borderBottom: "1px solid var(--mz-border)",
         }}
       >
         {COLUMNS.map((c, i) => (
@@ -73,6 +77,7 @@ export function ProfileTable({
           key={p.id}
           profile={p}
           terminating={closingIds?.has(p.id) ?? false}
+          launching={launchingIds?.has(p.id) ?? false}
           onOpen={() => onSelect(p.id)}
           onLaunch={() => onLaunch(p.id)}
           onStop={() => onStop(p.id)}

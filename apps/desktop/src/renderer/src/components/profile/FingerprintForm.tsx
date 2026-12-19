@@ -120,12 +120,10 @@ export function FingerprintForm({ fingerprint, onChange, proxy }: Props): JSX.El
         <button
           type="button"
           onClick={() => void regen()}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 h-8 text-[12px] font-medium text-purple-200 hover:text-white transition-colors rounded-lg"
+          className="flex-1 inline-flex items-center justify-center gap-1.5 h-8 text-[12px] font-medium text-purple-200 hover:text-purple-300 transition-colors rounded-lg"
           style={{
-            background:
-              "linear-gradient(180deg, rgba(168,85,247,0.18), rgba(168,85,247,0.10))",
-            boxShadow:
-              "inset 0 0 0 1px rgba(168,85,247,0.35), 0 1px 0 rgba(255,255,255,0.05)",
+            background: "var(--mz-accent-bg-strong)",
+            boxShadow: "inset 0 0 0 1px var(--mz-accent-ring)",
           }}
           title="Generate a new coherent device + locale + screen + UA"
         >
@@ -139,8 +137,8 @@ export function FingerprintForm({ fingerprint, onChange, proxy }: Props): JSX.El
             disabled={detecting}
             className="inline-flex items-center gap-1.5 h-8 px-3 text-[12px] font-medium text-slate-300 hover:text-slate-100 transition-colors rounded-lg disabled:opacity-50"
             style={{
-              background: "rgba(255,255,255,0.03)",
-              boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)",
+              background: "var(--mz-bg-surface-3)",
+              boxShadow: "inset 0 0 0 1px var(--mz-border-strong)",
             }}
             title="Probe the proxy and align locale/timezone with its geo"
           >
@@ -204,8 +202,8 @@ export function FingerprintForm({ fingerprint, onChange, proxy }: Props): JSX.El
       <div
         className="px-2.5 py-2 rounded-lg text-[10px] mono text-slate-500 leading-relaxed truncate"
         style={{
-          background: "rgba(255,255,255,0.02)",
-          boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.05)",
+          background: "var(--mz-bg-surface-1)",
+          boxShadow: "inset 0 0 0 1px var(--mz-border-soft)",
         }}
         title={fingerprint.userAgent}
       >
@@ -305,9 +303,8 @@ function Select({
     <select
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className="w-full px-2.5 h-9 rounded-lg bg-white/[0.03] text-[12px] text-slate-200 outline-none cursor-pointer focus:bg-white/[0.05] transition-colors"
+      className="w-full px-2.5 h-9 rounded-lg mz-input-surface text-[12px] text-slate-200 outline-none cursor-pointer transition-colors"
       style={{
-        boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)",
         fontFamily: "var(--font-mono)",
         fontWeight: 500,
         appearance: "none",
@@ -322,7 +319,7 @@ function Select({
         <option
           key={o.value}
           value={o.value}
-          style={{ background: "#12131a", color: "#e2e8f0" }}
+          style={{ background: "var(--mz-bg-select-option)", color: "var(--mz-text-primary)" }}
         >
           {o.label}
         </option>

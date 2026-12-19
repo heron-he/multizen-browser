@@ -15,9 +15,8 @@ export function ProfilesEmptyState({ onCreate }: Props): JSX.Element {
           maxWidth: 420,
           padding: 32,
           borderRadius: 18,
-          background: "rgba(255,255,255,0.02)",
-          boxShadow:
-            "inset 0 0 0 1px rgba(255,255,255,0.05), 0 24px 48px -16px rgba(0,0,0,0.5)",
+          background: "var(--mz-bg-surface-1)",
+          boxShadow: "inset 0 0 0 1px var(--mz-border-soft), var(--mz-shadow-tile)",
         }}
       >
         <div
@@ -26,9 +25,9 @@ export function ProfilesEmptyState({ onCreate }: Props): JSX.Element {
             width: 48,
             height: 48,
             borderRadius: 12,
-            background: "rgba(168,85,247,0.10)",
-            color: "#c084fc",
-            boxShadow: "inset 0 0 0 1px rgba(168,85,247,0.2)",
+            background: "var(--mz-accent-bg)",
+            color: "var(--mz-accent-fg)",
+            boxShadow: "inset 0 0 0 1px var(--mz-accent-ring)",
           }}
         >
           <Boxes size={22} strokeWidth={1.5} />

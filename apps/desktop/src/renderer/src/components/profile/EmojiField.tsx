@@ -1,17 +1,51 @@
-import { useEffect, useRef, useState, type JSX } from "react";
-import Picker from "@emoji-mart/react";
-import emojiData from "@emoji-mart/data";
+import { useEffect, useRef, useState, type ComponentType, type JSX } from "react";
 import { Avatar } from "../atoms";
 import { defaultEmoji, profileEmoji } from "../../lib/profileEmoji";
 import { emojiTint } from "../../lib/emojiTint";
+import { useTheme } from "../../lib/theme";
+
+type EmojiPickerComponent = ComponentType<{
+  data: unknown;
+  onEmojiSelect: (emoji: { native?: string }) => void;
+  theme: "dark" | "light";
+  set: string;
+  previewPosition: string;
+  skinTonePosition: string;
+  navPosition: string;
+  perLine: number;
+  maxFrequentRows: number;
+  autoFocus: boolean;
+}>;
+
+interface LoadedEmojiPicker {
+  Picker: EmojiPickerComponent;
+  data: unknown;
+}
+
+let cachedPicker: LoadedEmojiPicker | null = null;
+let pickerPromise: Promise<LoadedEmojiPicker> | null = null;
+
+function loadEmojiPicker(): Promise<LoadedEmojiPicker> {
+  if (cachedPicker) return Promise.resolve(cachedPicker);
+  if (!pickerPromise) {
+    pickerPromise = Promise.all([import("@emoji-mart/react"), import("@emoji-mart/data")]).then(
+      ([pickerMod, dataMod]) => {
+        cachedPicker = {
+          Picker: pickerMod.default as unknown as EmojiPickerComponent,
+          data: dataMod.default,
+        };
+        return cachedPicker;
+      },
+    );
+  }
+  return pickerPromise;
+}
 
 /**
  * Avatar emoji picker for create/edit. Shows the resolved avatar (the custom
  * pick, else the classifier default from name/tags) and, on click, a full
  * searchable emoji picker (emoji-mart, native emojis, local data — no network).
- * An "Auto" reset clears the custom pick so the profile falls back to the
- * derived default. `value === undefined` means "no custom icon" (auto); a
- * non-empty string is the user's chosen emoji.
+ * Picker code + dataset are lazy-loaded on first open to keep startup slim.
  */
 export function EmojiField({
   value,
@@ -28,6 +62,8 @@ export function EmojiField({
   id?: string;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
+  const [loaded, setLoaded] = useState<LoadedEmojiPicker | null>(() => cachedPicker);
+  const { resolved } = useTheme();
   const ref = useRef<HTMLDivElement>(null);
 
   // On create there's no id yet — seed the default off the name so the preview
@@ -36,6 +72,17 @@ export function EmojiField({
   const shown = profileEmoji(value, name, tags, seed);
   const derived = defaultEmoji(name, tags, seed);
   const tint = emojiTint(shown);
+
+  useEffect(() => {
+    if (!open || loaded) return;
+    let cancelled = false;
+    void loadEmojiPicker().then((res) => {
+      if (!cancelled) setLoaded(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, loaded]);
 
   useEffect(() => {
     if (!open) return;
@@ -55,6 +102,8 @@ export function EmojiField({
     };
   }, [open]);
 
+  const Picker = loaded?.Picker;
+
   return (
     <div className="relative" ref={ref}>
       <button
@@ -70,13 +119,13 @@ export function EmojiField({
       {open && (
         <div
           className="absolute z-50 mt-2 rounded-xl overflow-hidden mz-slide-up"
-          style={{ boxShadow: "0 20px 40px rgba(0,0,0,0.6)" }}
+          style={{ boxShadow: "var(--mz-shadow-popover)" }}
         >
           <div
             className="flex items-center justify-between px-3 py-2"
             style={{
-              background: "rgba(15,16,22,0.98)",
-              boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)",
+              background: "var(--mz-bg-elevated-strong)",
+              boxShadow: "inset 0 0 0 1px var(--mz-border-strong)",
             }}
           >
             <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
@@ -98,21 +147,35 @@ export function EmojiField({
               Auto {derived}
             </button>
           </div>
-          <Picker
-            data={emojiData}
-            onEmojiSelect={(emoji: { native?: string }) => {
-              if (emoji.native) onChange(emoji.native);
-              setOpen(false);
-            }}
-            theme="dark"
-            set="native"
-            previewPosition="none"
-            skinTonePosition="search"
-            navPosition="top"
-            perLine={8}
-            maxFrequentRows={1}
-            autoFocus
-          />
+          {Picker && loaded ? (
+            <Picker
+              data={loaded.data}
+              onEmojiSelect={(emoji: { native?: string }) => {
+                if (emoji.native) onChange(emoji.native);
+                setOpen(false);
+              }}
+              theme={resolved}
+              set="native"
+              previewPosition="none"
+              skinTonePosition="search"
+              navPosition="top"
+              perLine={8}
+              maxFrequentRows={1}
+              autoFocus
+            />
+          ) : (
+            <div
+              className="flex items-center justify-center text-[12px] text-slate-500"
+              style={{
+                width: 312,
+                height: 220,
+                background: "var(--mz-bg-elevated-strong)",
+                boxShadow: "inset 0 0 0 1px var(--mz-border-strong)",
+              }}
+            >
+              Loading emojis…
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
-import { Boxes, Command, Download, Play, Plug, Plus, Settings as SettingsIcon } from "lucide-react";
+import { Boxes, Command, Download, Moon, Play, Plug, Plus, Settings as SettingsIcon, Sun } from "lucide-react";
 import type { ProfileSummary } from "../../types";
 import { Kbd } from "../atoms";
+import { useTheme } from "../../lib/theme";
 
 export type CommandAction =
   | { kind: "launch"; profileId: string }
@@ -9,6 +10,7 @@ export type CommandAction =
   | { kind: "create" }
   | { kind: "import" }
   | { kind: "export" }
+  | { kind: "toggle-theme" }
   | { kind: "settings" }
   | { kind: "section"; id: "profiles" | "mcp" | "settings" };
 
@@ -23,6 +25,7 @@ interface Row {
   id: string;
   icon: ReactNode;
   title: ReactNode;
+  searchText: string;
   sub?: string;
   kbd?: ReactNode;
   group: string;
@@ -30,6 +33,7 @@ interface Row {
 }
 
 export function CommandPalette({ open, profiles, onClose, onAction }: Props): JSX.Element | null {
+  const { resolved } = useTheme();
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -45,12 +49,13 @@ export function CommandPalette({ open, profiles, onClose, onAction }: Props): JS
   const rows = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
     const profileRows: Row[] = profiles.flatMap((p) => {
-      const text = `${p.name} ${p.tags.join(" ")} ${p.id}`.toLowerCase();
+      const text = `${p.name} ${p.tags.join(" ")} ${p.notes ?? ""} ${p.id}`.toLowerCase();
       if (q && !text.includes(q)) return [];
       const launchRow: Row = {
         id: `launch:${p.id}`,
         icon: <Play size={14} strokeWidth={1.5} className="text-current" />,
         title: <>{p.isRunning ? "Open" : "Launch"} · {p.name}</>,
+        searchText: text,
         sub: `${p.id.slice(0, 12)} · ${p.tags.join(", ") || "no tags"}`,
         group: "Profiles",
         action: { kind: p.isRunning ? "open" : "launch", profileId: p.id },
@@ -63,6 +68,7 @@ export function CommandPalette({ open, profiles, onClose, onAction }: Props): JS
         id: "create",
         icon: <Plus size={14} strokeWidth={1.5} />,
         title: q ? <>Create new profile · "<span className="mono text-purple-300">{query}</span>"</> : "Create new profile",
+        searchText: "create new profile",
         kbd: <Kbd>⌘ N</Kbd>,
         group: "Actions",
         action: { kind: "create" },
@@ -71,13 +77,23 @@ export function CommandPalette({ open, profiles, onClose, onAction }: Props): JS
         id: "import",
         icon: <Download size={14} strokeWidth={1.5} />,
         title: "Import .mzar archive",
+        searchText: "import mzar archive",
         group: "Actions",
         action: { kind: "import" },
+      },
+      {
+        id: "toggle-theme",
+        icon: resolved === "light" ? <Moon size={14} strokeWidth={1.5} /> : <Sun size={14} strokeWidth={1.5} />,
+        title: resolved === "light" ? "Switch to dark mode" : "Switch to light mode",
+        searchText: "toggle theme dark light mode appearance",
+        group: "Actions",
+        action: { kind: "toggle-theme" },
       },
       {
         id: "section:profiles",
         icon: <Boxes size={14} strokeWidth={1.5} />,
         title: "Go to Profiles",
+        searchText: "go to profiles list grid",
         kbd: <Kbd>⌘ 1</Kbd>,
         group: "Navigate",
         action: { kind: "section", id: "profiles" },
@@ -86,6 +102,7 @@ export function CommandPalette({ open, profiles, onClose, onAction }: Props): JS
         id: "section:mcp",
         icon: <Plug size={14} strokeWidth={1.5} />,
         title: "Go to MCP",
+        searchText: "go to mcp server agent",
         kbd: <Kbd>⌘ 2</Kbd>,
         group: "Navigate",
         action: { kind: "section", id: "mcp" },
@@ -94,6 +111,7 @@ export function CommandPalette({ open, profiles, onClose, onAction }: Props): JS
         id: "settings",
         icon: <SettingsIcon size={14} strokeWidth={1.5} />,
         title: "Settings",
+        searchText: "settings preferences config",
         kbd: <Kbd>⌘ ,</Kbd>,
         group: "Navigate",
         action: { kind: "settings" },
@@ -101,11 +119,13 @@ export function CommandPalette({ open, profiles, onClose, onAction }: Props): JS
     ];
 
     if (q) {
-      const filteredActions = actionRows.filter((r) => String(r.title).toString().toLowerCase().includes(q) || r.id === "create");
+      const filteredActions = actionRows.filter(
+        (r) => r.searchText.includes(q) || r.id === "create",
+      );
       return [...profileRows, ...filteredActions];
     }
     return [...profileRows.slice(0, 6), ...actionRows];
-  }, [profiles, query]);
+  }, [profiles, query, resolved]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, Row[]>();
@@ -151,7 +171,7 @@ export function CommandPalette({ open, profiles, onClose, onAction }: Props): JS
     <div
       className="fixed inset-0 z-50 flex items-start justify-center pt-[80px]"
       style={{
-        background: "rgba(5,6,10,0.55)",
+        background: "var(--mz-bg-backdrop)",
         backdropFilter: "blur(8px)",
         animation: "mz-fade-in 120ms ease-out",
       }}
@@ -163,8 +183,8 @@ export function CommandPalette({ open, profiles, onClose, onAction }: Props): JS
         style={{
           width: 600,
           borderRadius: 16,
-          background: "rgba(15,16,22,0.92)",
-          boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.10), 0 30px 80px rgba(0,0,0,0.6)",
+          background: "var(--mz-bg-elevated)",
+          boxShadow: "inset 0 0 0 1px var(--mz-border-high), var(--mz-shadow-dialog)",
           backdropFilter: "blur(24px)",
           overflow: "hidden",
           animation: "mz-slide-up 140ms cubic-bezier(0.2,0.8,0.2,1)",
@@ -174,7 +194,7 @@ export function CommandPalette({ open, profiles, onClose, onAction }: Props): JS
         {/* Input */}
         <div
           className="flex items-center gap-3 px-[18px] py-3.5"
-          style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}
+          style={{ borderBottom: "1px solid var(--mz-border)" }}
         >
           <Command size={16} className="text-purple-400" strokeWidth={1.5} />
           <input
@@ -221,14 +241,14 @@ export function CommandPalette({ open, profiles, onClose, onAction }: Props): JS
                       boxShadow: isActive ? "inset 2px 0 0 #a855f7" : undefined,
                       border: 0,
                       cursor: "pointer",
-                      color: isActive ? "#c084fc" : "#64748b",
+                      color: isActive ? "var(--mz-accent-fg)" : "var(--mz-text-subtle)",
                     }}
                   >
                     {row.icon}
                     <div className="flex-1 min-w-0">
                       <div
                         className="text-[13px] font-medium leading-tight"
-                        style={{ color: isActive ? "#f1f5f9" : "#cbd5e1" }}
+                        style={{ color: isActive ? "var(--mz-text-primary)" : "var(--mz-text-secondary)" }}
                       >
                         {row.title}
                       </div>
@@ -250,7 +270,7 @@ export function CommandPalette({ open, profiles, onClose, onAction }: Props): JS
         {/* Footer */}
         <div
           className="flex items-center gap-3 px-[18px] py-2 text-[11px] text-slate-500"
-          style={{ borderTop: "1px solid rgba(255,255,255,0.05)" }}
+          style={{ borderTop: "1px solid var(--mz-border-soft)" }}
         >
           <span className="flex items-center gap-1.5">
             <Kbd>↑</Kbd>

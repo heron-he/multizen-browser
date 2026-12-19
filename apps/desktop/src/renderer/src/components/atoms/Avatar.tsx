@@ -1,5 +1,6 @@
 import type { CSSProperties, JSX } from "react";
 import type { EmojiTint } from "../../lib/emojiTint";
+import { useTheme } from "../../lib/theme";
 
 interface Props {
   /** Initials to render when no emoji is provided (legacy / fallback). */
@@ -23,8 +24,10 @@ interface Props {
  * initials stay monochrome. AI profiles get a purple well.
  */
 export function Avatar({ initials, emoji, tint, accent = false, size = 32 }: Props): JSX.Element {
+  const { resolved } = useTheme();
+  const isLight = resolved === "light";
   const radius = Math.round(size * 0.3);
-  const surface = wellSurface({ radius, size, tint, accent });
+  const surface = wellSurface({ radius, size, tint, accent, isLight });
 
   if (emoji) {
     return (
@@ -38,7 +41,9 @@ export function Avatar({ initials, emoji, tint, accent = false, size = 32 }: Pro
             // Nudge down a hair — Apple Color Emoji glyphs sit slightly high in
             // their em box, so pure flex-centering reads a touch top-heavy.
             transform: `translateY(${(size * 0.02).toFixed(2)}px)`,
-            filter: "drop-shadow(0 1px 1.5px rgba(0,0,0,0.28))",
+            filter: isLight
+              ? "drop-shadow(0 1px 1px rgba(15,23,42,0.12))"
+              : "drop-shadow(0 1px 1.5px rgba(0,0,0,0.28))",
           }}
         >
           {emoji}
@@ -49,7 +54,10 @@ export function Avatar({ initials, emoji, tint, accent = false, size = 32 }: Pro
 
   return (
     <div
-      style={{ ...surface, color: accent ? "#e9d5ff" : "#cbd5e1" }}
+      style={{
+        ...surface,
+        color: accent ? "var(--mz-accent-fg-strong)" : "var(--mz-text-secondary)",
+      }}
       className="flex items-center justify-center font-semibold"
     >
       <span style={{ fontSize: Math.max(11, size / 2.5), lineHeight: 1 }}>{initials}</span>
@@ -66,21 +74,29 @@ function wellSurface({
   size,
   tint,
   accent,
+  isLight,
 }: {
   radius: number;
   size: number;
   tint?: EmojiTint;
   accent: boolean;
+  isLight: boolean;
 }): CSSProperties {
   // A colourful emoji (chroma above the floor) lends its hue to the well at a
   // low, restrained saturation; grey/near-grey emojis fall back to neutral.
   const tinted = !accent && tint !== undefined && tint.chroma >= 0.12;
   const hue = accent ? 276 : tinted ? tint.hue : 222;
-  const sat = accent ? 34 : tinted ? Math.round(10 + Math.min(tint.chroma, 0.9) * 12) : 8;
-  const topL = accent ? 26 : 17;
-  const botL = accent ? 17 : 12;
+  const sat = accent ? (isLight ? 52 : 34) : tinted ? Math.round((isLight ? 24 : 10) + Math.min(tint.chroma, 0.9) * (isLight ? 26 : 12)) : isLight ? 18 : 8;
+  const topL = isLight ? (accent ? 95 : 96) : accent ? 26 : 17;
+  const botL = isLight ? (accent ? 89 : 91) : accent ? 17 : 12;
 
-  const border = accent ? "rgba(168,85,247,0.34)" : "rgba(255,255,255,0.07)";
+  const border = accent
+    ? isLight
+      ? "rgba(124,58,237,0.28)"
+      : "rgba(168,85,247,0.34)"
+    : isLight
+      ? "rgba(15,23,42,0.09)"
+      : "rgba(255,255,255,0.07)";
 
   return {
     width: size,
@@ -90,13 +106,13 @@ function wellSurface({
     background: `linear-gradient(160deg, hsl(${hue} ${sat}% ${topL}%), hsl(${hue} ${sat}% ${botL}%))`,
     boxShadow: [
       // top light-edge — light from above, subtle bevel
-      "inset 0 1px 0 rgba(255,255,255,0.10)",
+      isLight ? "inset 0 1px 0 rgba(255,255,255,0.9)" : "inset 0 1px 0 rgba(255,255,255,0.10)",
       // hairline border, matches the card language
       `inset 0 0 0 1px ${border}`,
       // grounds the tile without a coloured halo
-      "0 1px 2px rgba(0,0,0,0.35)",
+      isLight ? "0 1px 2px rgba(15,23,42,0.08)" : "0 1px 2px rgba(0,0,0,0.35)",
       // accent adds only the faintest purple lift, never a neon glow
-      accent ? "0 2px 10px -4px rgba(168,85,247,0.35)" : "0 0 0 0 rgba(0,0,0,0)",
+      accent ? "0 2px 10px -4px rgba(168,85,247,0.30)" : "0 0 0 0 rgba(0,0,0,0)",
     ].join(", "),
   };
 }

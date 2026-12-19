@@ -21,8 +21,8 @@ export function ActivityDrawer({ open, events, profiles, onToggle }: Props): JSX
       className="flex-shrink-0 flex flex-col overflow-hidden"
       style={{
         height: open ? 240 : 36,
-        background: "rgba(10,11,15,0.85)",
-        borderTop: "1px solid rgba(255,255,255,0.05)",
+        background: "var(--mz-bg-drawer)",
+        borderTop: "1px solid var(--mz-border-soft)",
         backdropFilter: "blur(20px)",
         transition: "height 220ms cubic-bezier(0.2,0.8,0.2,1)",
       }}
@@ -35,7 +35,7 @@ export function ActivityDrawer({ open, events, profiles, onToggle }: Props): JSX
         style={{
           height: 36,
           padding: "0 18px",
-          borderBottom: open ? "1px solid rgba(255,255,255,0.05)" : "none",
+          borderBottom: open ? "1px solid var(--mz-border-soft)" : "none",
           background: "transparent",
           border: 0,
         }}
@@ -74,8 +74,8 @@ export function ActivityDrawer({ open, events, profiles, onToggle }: Props): JSX
                   padding: "6px 18px",
                   fontSize: 9,
                   letterSpacing: "0.08em",
-                  borderBottom: "1px solid rgba(255,255,255,0.04)",
-                  background: "rgba(10,11,15,0.95)",
+                  borderBottom: "1px solid var(--mz-border-subtle)",
+                  background: "var(--mz-bg-drawer-header)",
                 }}
               >
                 <div>Time</div>
@@ -114,7 +114,7 @@ function Row({ event, profile }: { event: ActivityEvent; profile?: ProfileSummar
         gridTemplateColumns: "70px 140px 1fr 70px 80px",
         gap: 12,
         padding: "8px 18px",
-        borderBottom: "1px solid rgba(255,255,255,0.03)",
+        borderBottom: "1px solid var(--mz-border-row)",
         background: event.status === "pending" ? "rgba(168,85,247,0.04)" : undefined,
       }}
     >

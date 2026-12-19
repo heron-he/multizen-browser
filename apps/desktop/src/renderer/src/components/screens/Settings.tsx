@@ -7,20 +7,28 @@ import {
   DownloadCloud,
   Eye,
   EyeOff,
+  Monitor,
+  Moon,
+  Palette,
+  Play,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Sun,
   Zap,
 } from "lucide-react";
 import { Pill } from "../atoms";
 import { relativeTime } from "../../lib/relativeTime";
+import { useTheme } from "../../lib/theme";
 import type {
   AppSettings,
   ChromiumStatus,
   EngineUpdateStatus,
+  McpServerStatus,
   SandboxStatus,
   SystemInfo,
+  ThemeMode,
   UpdateStatus,
 } from "../../types";
 
@@ -29,6 +37,7 @@ interface Props {
 }
 
 export function Settings({ onImport }: Props): JSX.Element {
+  const { mode: themeMode, setTheme } = useTheme();
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [info, setInfo] = useState<SystemInfo | null>(null);
   const [copied, setCopied] = useState(false);
@@ -41,16 +50,30 @@ export function Settings({ onImport }: Props): JSX.Element {
   const [sandbox, setSandbox] = useState<SandboxStatus | null>(null);
   const [sandboxBusy, setSandboxBusy] = useState(false);
   const [sandboxCmdCopied, setSandboxCmdCopied] = useState(false);
+  const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
+  const [mcpChecking, setMcpChecking] = useState(false);
+  const [mcpStarting, setMcpStarting] = useState(false);
+  const [mcpStopping, setMcpStopping] = useState(false);
+  const [mcpPortInput, setMcpPortInput] = useState("");
+  const [mcpPortError, setMcpPortError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!window.multizen) return;
-    void window.multizen.settings.get().then(setSettings);
+    void window.multizen.settings.get().then((s) => {
+      setSettings(s);
+      setMcpPortInput(String(s.mcpHttpPort));
+    });
     void window.multizen.system.info().then(setInfo);
     void window.multizen.update.status().then(setUpdateStatus);
     void window.multizen.update.lastChecked().then(setLastChecked);
     void window.multizen.chromium.status().then(setChromiumStatus);
     void window.multizen.engineUpdate.status().then(setEngineUpdateStatus);
     void window.multizen.sandbox.status().then(setSandbox);
+    void window.multizen.mcp.status().then(setMcpStatus).catch(() => {});
+    const offMcp = window.multizen.mcp.onStatus((s) => {
+      setMcpStatus(s);
+      setInfo((prev) => (prev ? { ...prev, mcpHttpUrl: s.url, mcpAuthToken: s.authToken } : prev));
+    });
     const offChromium = window.multizen.chromium.onStatus(setChromiumStatus);
     const offEngineUpdate = window.multizen.engineUpdate.onStatus(setEngineUpdateStatus);
     // Refresh "last checked" on every status change too, so a background
@@ -60,6 +83,7 @@ export function Settings({ onImport }: Props): JSX.Element {
       void window.multizen.update.lastChecked().then(setLastChecked);
     });
     return () => {
+      offMcp();
       offChromium();
       offEngineUpdate();
       offUpdate();
@@ -80,6 +104,72 @@ export function Settings({ onImport }: Props): JSX.Element {
   async function checkEngineForUpdates(): Promise<void> {
     // install() = check + stage the newer version (applies on next launch).
     setEngineUpdateStatus(await window.multizen.engineUpdate.install());
+  }
+
+  async function checkMcpStatus(): Promise<void> {
+    if (!window.multizen || mcpChecking) return;
+    setMcpChecking(true);
+    try {
+      const s = await window.multizen.mcp.status();
+      setMcpStatus(s);
+      setInfo((prev) => (prev ? { ...prev, mcpHttpUrl: s.url, mcpAuthToken: s.authToken } : prev));
+    } finally {
+      setMcpChecking(false);
+    }
+  }
+
+  async function startMcpServer(): Promise<void> {
+    if (!window.multizen || mcpStarting) return;
+    setMcpStarting(true);
+    try {
+      const s = await window.multizen.mcp.start();
+      setMcpStatus(s);
+      setInfo((prev) => (prev ? { ...prev, mcpHttpUrl: s.url, mcpAuthToken: s.authToken } : prev));
+    } finally {
+      setMcpStarting(false);
+    }
+  }
+
+  async function stopMcpServer(): Promise<void> {
+    if (!window.multizen || mcpStopping) return;
+    setMcpStopping(true);
+    try {
+      const s = await window.multizen.mcp.stop();
+      setMcpStatus(s);
+      setInfo((prev) => (prev ? { ...prev, mcpHttpUrl: s.url, mcpAuthToken: s.authToken } : prev));
+    } finally {
+      setMcpStopping(false);
+    }
+  }
+
+  async function restartMcpServer(): Promise<void> {
+    if (!window.multizen || mcpStarting) return;
+    setMcpStarting(true);
+    try {
+      const s = await window.multizen.mcp.restart();
+      setMcpStatus(s);
+      setInfo((prev) => (prev ? { ...prev, mcpHttpUrl: s.url, mcpAuthToken: s.authToken } : prev));
+    } finally {
+      setMcpStarting(false);
+    }
+  }
+
+  async function applyMcpPort(): Promise<void> {
+    if (!settings) return;
+    const parsed = Number.parseInt(mcpPortInput.trim(), 10);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+      setMcpPortError("Port must be an integer between 1 and 65535");
+      return;
+    }
+    setMcpPortError(null);
+    const next = await window.multizen.settings.update({ mcpHttpPort: parsed });
+    setSettings(next);
+    setMcpPortInput(String(next.mcpHttpPort));
+    if (mcpStatus?.running ?? !!info?.mcpHttpUrl) {
+      await restartMcpServer();
+    } else {
+      await checkMcpStatus();
+    }
   }
 
   async function runSandboxSetup(): Promise<void> {
@@ -118,9 +208,50 @@ export function Settings({ onImport }: Props): JSX.Element {
       <div className="max-w-[720px] mx-auto">
         <div className="text-lg font-bold tracking-tight text-slate-100 mb-1.5">Settings</div>
         <div className="text-[13px] text-slate-500 mb-5">
-          MCP server, archives, build info. Configuration is local — MultiZen does not call any
-          external API on your behalf.
+          Appearance, MCP server, archives, build info. Configuration is local — MultiZen does not
+          call any external API on your behalf.
         </div>
+
+        <Row
+          icon={<Palette size={16} strokeWidth={1.5} />}
+          title="Appearance"
+          desc="Choose dark mode, light mode, or follow your system preference."
+        >
+          <div className="grid gap-2 sm:grid-cols-3">
+            {themeOptions.map((option) => {
+              const Icon = option.icon;
+              const selected = themeMode === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  onClick={() => {
+                    setTheme(option.value);
+                    setSettings((prev) => (prev ? { ...prev, theme: option.value } : prev));
+                  }}
+                  className="text-left p-3 rounded-lg transition-colors cursor-pointer"
+                  style={{
+                    boxShadow: selected
+                      ? "inset 0 0 0 1px rgba(168,85,247,0.45)"
+                      : "inset 0 0 0 1px var(--mz-border-strong)",
+                    background: selected ? "rgba(168,85,247,0.08)" : "var(--mz-bg-surface-2)",
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[13px] font-medium text-slate-100">
+                      <Icon size={14} strokeWidth={1.75} className={selected ? "text-purple-400" : "text-slate-400"} />
+                      {option.label}
+                    </span>
+                    {selected && <Pill kind="running">active</Pill>}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                    {option.description}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </Row>
 
         <Row
           icon={<Zap size={16} strokeWidth={1.5} />}
@@ -128,9 +259,59 @@ export function Settings({ onImport }: Props): JSX.Element {
           desc="Local HTTP transport that Cursor / Claude Desktop / Cline / any MCP client connects to. Requires the auth token below. The MCP tab has ready-to-paste client configs."
         >
           <div className="flex gap-2 items-center flex-wrap">
-            <Pill kind={info?.mcpHttpUrl ? "running" : "idle"} dot={!!info?.mcpHttpUrl}>
-              {info?.mcpHttpUrl ? `running on :${settings.mcpHttpPort}` : "off"}
-            </Pill>
+            {mcpStatus?.running ? (
+              <Pill kind={mcpStatus.healthy ? "running" : "error"} dot>
+                {mcpStatus.healthy ? `running on :${mcpStatus.port}` : `unhealthy on :${mcpStatus.port}`}
+              </Pill>
+            ) : info?.mcpHttpUrl ? (
+              <Pill kind="running" dot>
+                {`running on :${settings.mcpHttpPort}`}
+              </Pill>
+            ) : (
+              <Pill kind="idle">off</Pill>
+            )}
+
+            <button
+              type="button"
+              className="btn-secondary px-3 py-[7px] text-[12px] rounded-[9px] inline-flex items-center gap-1.5"
+              onClick={() => void checkMcpStatus()}
+              disabled={mcpChecking}
+            >
+              <RefreshCw size={12} className={mcpChecking ? "animate-spin" : ""} />
+              {mcpChecking ? "Checking…" : "Check status"}
+            </button>
+
+            {!(mcpStatus?.running ?? !!info?.mcpHttpUrl) ? (
+              <button
+                type="button"
+                className="btn-brand px-3 py-[7px] text-[12px] rounded-[9px] inline-flex items-center gap-1.5"
+                onClick={() => void startMcpServer()}
+                disabled={mcpStarting}
+              >
+                <Play size={11} fill="currentColor" strokeWidth={0} />
+                {mcpStarting ? "Starting…" : "Start MCP"}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn-secondary px-3 py-[7px] text-[12px] rounded-[9px] inline-flex items-center gap-1.5"
+                  onClick={() => void restartMcpServer()}
+                  disabled={mcpStarting || mcpStopping}
+                >
+                  <RefreshCw size={11} className={mcpStarting ? "animate-spin" : ""} />
+                  {mcpStarting ? "Restarting…" : "Restart"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost px-3 py-[7px] text-[12px] rounded-[9px] text-red-300"
+                  onClick={() => void stopMcpServer()}
+                  disabled={mcpStopping || mcpStarting}
+                >
+                  {mcpStopping ? "Stopping…" : "Stop"}
+                </button>
+              </>
+            )}
 
             {info?.mcpHttpUrl && (
               <div
@@ -138,8 +319,8 @@ export function Settings({ onImport }: Props): JSX.Element {
                 style={{
                   padding: "8px 12px",
                   borderRadius: 10,
-                  background: "rgba(255,255,255,0.03)",
-                  boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
+                  background: "var(--mz-bg-surface-3)",
+                  boxShadow: "inset 0 0 0 1px var(--mz-border)",
                 }}
               >
                 <span className="flex-1 mono text-[12px] text-slate-300 truncate">
@@ -169,8 +350,8 @@ export function Settings({ onImport }: Props): JSX.Element {
                 style={{
                   padding: "8px 12px",
                   borderRadius: 10,
-                  background: "rgba(255,255,255,0.03)",
-                  boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
+                  background: "var(--mz-bg-surface-3)",
+                  boxShadow: "inset 0 0 0 1px var(--mz-border)",
                 }}
               >
                 <span className="flex-1 mono text-[12px] text-slate-300 truncate">
@@ -195,6 +376,58 @@ export function Settings({ onImport }: Props): JSX.Element {
               </div>
             </div>
           )}
+
+          {mcpStatus?.lastError && (
+            <div
+              className="mt-2 px-3 py-2 rounded-lg text-[11.5px] text-red-300 mono"
+              style={{
+                background: "rgba(239,68,68,0.06)",
+                boxShadow: "inset 0 0 0 1px rgba(239,68,68,0.25)",
+              }}
+            >
+              {mcpStatus.lastError}
+            </div>
+          )}
+
+          {mcpStatus?.checkedAt && (
+            <div className="text-[11px] text-slate-600 mt-2">
+              Last checked: {relativeTime(mcpStatus.checkedAt)} ·{" "}
+              {mcpStatus.running
+                ? mcpStatus.healthy
+                  ? "/healthz ok"
+                  : "health check failed"
+                : "server stopped"}
+            </div>
+          )}
+
+          <div className="mt-3 flex items-center gap-2 flex-wrap">
+            <label className="text-[11px] text-slate-500" htmlFor="mz-mcp-port">
+              Port
+            </label>
+            <input
+              id="mz-mcp-port"
+              type="text"
+              inputMode="numeric"
+              value={mcpPortInput}
+              onChange={(e) => {
+                setMcpPortInput(e.target.value);
+                setMcpPortError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void applyMcpPort();
+              }}
+              className="w-24 px-2.5 h-8 rounded-lg mz-input-surface mono text-[12px] text-slate-200 outline-none"
+            />
+            <button
+              type="button"
+              className="btn-secondary px-3 h-8 text-[12px] rounded-[9px]"
+              disabled={mcpStarting || mcpStopping || mcpPortInput.trim() === String(settings.mcpHttpPort)}
+              onClick={() => void applyMcpPort()}
+            >
+              {(mcpStatus?.running ?? !!info?.mcpHttpUrl) ? "Save & restart" : "Save port"}
+            </button>
+            {mcpPortError && <span className="text-[11px] text-red-400">{mcpPortError}</span>}
+          </div>
 
           <label className="flex items-center gap-2.5 mt-3 text-[12px] text-slate-400 cursor-pointer">
             <input
@@ -224,8 +457,8 @@ export function Settings({ onImport }: Props): JSX.Element {
                   style={{
                     boxShadow: selected
                       ? "inset 0 0 0 1px rgba(168,85,247,0.45)"
-                      : "inset 0 0 0 1px rgba(255,255,255,0.07)",
-                    background: selected ? "rgba(168,85,247,0.08)" : "rgba(255,255,255,0.025)",
+                      : "inset 0 0 0 1px var(--mz-border-strong)",
+                    background: selected ? "rgba(168,85,247,0.08)" : "var(--mz-bg-surface-2)",
                   }}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -327,8 +560,8 @@ export function Settings({ onImport }: Props): JSX.Element {
                   style={{
                     padding: "8px 12px",
                     borderRadius: 10,
-                    background: "rgba(255,255,255,0.03)",
-                    boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
+                    background: "var(--mz-bg-surface-3)",
+                    boxShadow: "inset 0 0 0 1px var(--mz-border)",
                   }}
                 >
                   <span className="flex-1 mono text-[12px] text-slate-300 truncate">
@@ -440,13 +673,39 @@ export function Settings({ onImport }: Props): JSX.Element {
         <Row icon={<Sparkles size={16} strokeWidth={1.5} />} title="About" desc="">
           <div className="mono text-[12px] text-slate-400 leading-relaxed">
             MultiZen v{info?.appVersion ?? "0.0.0"} · {info?.platform ?? "—"} · Electron{" "}
-            {electronVersion()}
+            {info?.electronVersion ?? "—"}
           </div>
         </Row>
       </div>
     </div>
   );
 }
+
+const themeOptions: Array<{
+  value: ThemeMode;
+  label: string;
+  description: string;
+  icon: typeof Sun;
+}> = [
+  {
+    value: "dark",
+    label: "Dark",
+    description: "Low-glare dark workspace.",
+    icon: Moon,
+  },
+  {
+    value: "light",
+    label: "Light",
+    description: "Bright daylight workspace.",
+    icon: Sun,
+  },
+  {
+    value: "system",
+    label: "System",
+    description: "Match your OS appearance.",
+    icon: Monitor,
+  },
+];
 
 const engineOptions: Array<{
   value: AppSettings["browserEngine"];
@@ -464,11 +723,6 @@ const engineOptions: Array<{
     description: "Firefox-based anti-detect. A non-Chrome TLS/JS fingerprint.",
   },
 ];
-
-function electronVersion(): string {
-  // Vite injects nothing useful here; just use a stable string for now.
-  return "33";
-}
 
 function updateLabel(status: UpdateStatus | null): string {
   switch (status?.kind) {
@@ -529,7 +783,7 @@ function Row({
       className="flex items-start gap-3.5"
       style={{
         padding: "16px 0",
-        borderBottom: "1px solid rgba(255,255,255,0.04)",
+        borderBottom: "1px solid var(--mz-border-subtle)",
       }}
     >
       <div
@@ -538,9 +792,9 @@ function Row({
           width: 36,
           height: 36,
           borderRadius: 10,
-          background: "rgba(168,85,247,0.10)",
-          boxShadow: "inset 0 0 0 1px rgba(168,85,247,0.18)",
-          color: "#c084fc",
+          background: "var(--mz-accent-bg)",
+          boxShadow: "inset 0 0 0 1px var(--mz-accent-ring)",
+          color: "var(--mz-accent-fg)",
         }}
       >
         {icon}

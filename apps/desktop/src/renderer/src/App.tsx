@@ -17,6 +17,7 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { EngineDownloadBanner } from "./components/EngineDownloadBanner";
 import { Modal, ConfirmHost, confirm } from "./components/atoms";
 import { readPersisted, usePersistedState, writePersisted } from "./lib/persisted";
+import { useTheme } from "./lib/theme";
 import type { ActivityEvent, ChromiumStatus, ProfileSummary, SystemInfo } from "./types";
 
 type ModalState =
@@ -26,6 +27,7 @@ type ModalState =
   | { kind: "delete-confirm"; profileId: string };
 
 export function App(): JSX.Element {
+  const { toggleTheme } = useTheme();
   // Persisted UI state — survives app restarts under localStorage `multizen.ui.*`.
   const [section, setSection] = usePersistedState<Section>("section", "profiles");
   const [drawerOpen, setDrawerOpen] = usePersistedState<boolean>("drawerOpen", false);
@@ -42,6 +44,9 @@ export function App(): JSX.Element {
   // Profiles whose Chromium is winding down (window closed / Stop pressed) but
   // hasn't fully exited — surfaced as a "Terminating…" state on the card.
   const [closingIds, setClosingIds] = useState<Set<string>>(new Set());
+  // Profiles currently being launched — lifted to App so switching Grid/List or
+  // filtering never loses the "Launching…" state, and errors clear immediately.
+  const [launchingIds, setLaunchingIds] = useState<Set<string>>(new Set());
   // One live safety-net timer per terminating profile. Keyed by id so a
   // re-terminate (or a relaunch) cancels the *previous* episode's timer
   // instead of letting a stale one fire and clear a genuinely-closing card.
@@ -58,6 +63,24 @@ export function App(): JSX.Element {
     void window.multizen.chromium.status().then(apply);
     return window.multizen.chromium.onStatus(apply);
   }, []);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string): void => {
+    setToast(msg);
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => {
+      toastTimer.current = null;
+      setToast(null);
+    }, 4000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    };
+  }, []);
+
   // Global toast when the companion "Add to MultiZen" button installs an
   // extension into a running profile (the edit sheet may not be open).
   useEffect(() => {
@@ -69,7 +92,7 @@ export function App(): JSX.Element {
           : `Extension install failed: ${e.error}`,
       );
     });
-  }, []);
+  }, [showToast]);
   // Last-interacted profile id — only used by the command palette's
   // "Export" action, which exports whichever profile the user most
   // recently opened in the edit modal.
@@ -88,7 +111,6 @@ export function App(): JSX.Element {
   const [editingProfile, setEditingProfile] = useState<Profile | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>({ kind: "none" });
-  const [toast, setToast] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!window.multizen) return;
@@ -113,12 +135,14 @@ export function App(): JSX.Element {
         }
         return [...prev, e].slice(-500);
       });
-      // Refetch profiles when MCP-driven create/launch/close — covers the
-      // case where an AI agent created a profile we don't know about.
+      // Refetch profiles when MCP mutates or toggles any profile so the UI
+      // (including the list view's Notes column & tags) stays in sync live.
       if (
         e.tool === "launch_profile" ||
         e.tool === "close_profile" ||
-        e.tool === "create_profile"
+        e.tool === "create_profile" ||
+        e.tool === "update_profile" ||
+        e.tool === "delete_profile"
       ) {
         void refresh();
       }
@@ -170,10 +194,20 @@ export function App(): JSX.Element {
       void refresh();
     });
 
+    // Keep TopBar + McpPanel in sync when the user starts or checks MCP.
+    const offMcpStatus = window.multizen.mcp.onStatus((status) => {
+      setInfo((prev) =>
+        prev
+          ? { ...prev, mcpHttpUrl: status.url, mcpAuthToken: status.authToken }
+          : prev,
+      );
+    });
+
     return () => {
       offEvents();
       offRunning();
       offProxyCountry();
+      offMcpStatus();
       closingTimers.current.forEach((t) => window.clearTimeout(t));
       closingTimers.current.clear();
     };
@@ -219,12 +253,7 @@ export function App(): JSX.Element {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [showSheet]);
-
-  function showToast(msg: string): void {
-    setToast(msg);
-    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 4000);
-  }
+  }, [setDrawerOpen, setSection]);
 
   function dismissOnboarding(): void {
     writePersisted("onboarded", true);
@@ -238,12 +267,25 @@ export function App(): JSX.Element {
   }
 
   async function launchProfile(id: string): Promise<void> {
+    setLaunchingIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     try {
       await window.multizen.profiles.launch(id);
     } catch (e) {
       showToast(`Launch failed: ${(e as Error).message}`);
+    } finally {
+      await refresh();
+      setLaunchingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
-    await refresh();
   }
 
   async function closeProfile(id: string): Promise<void> {
@@ -308,6 +350,9 @@ export function App(): JSX.Element {
       case "export":
         if (selectedId) setModal({ kind: "export-passphrase", profileId: selectedId });
         break;
+      case "toggle-theme":
+        toggleTheme();
+        break;
       case "settings":
         setSection("settings");
         break;
@@ -320,7 +365,7 @@ export function App(): JSX.Element {
   const runningCount = profiles.filter((p) => p.isRunning).length;
 
   if (showOnboarding && window.multizen) {
-    return <FirstRun onCreate={onboardCreate} />;
+    return <FirstRun onCreate={onboardCreate} onSkip={dismissOnboarding} />;
   }
 
   return (
@@ -393,6 +438,7 @@ export function App(): JSX.Element {
                   profiles={profiles}
                   recentEvents={events}
                   closingIds={closingIds}
+                  launchingIds={launchingIds}
                   onSelect={openEditFor}
                   onCreate={() => setShowSheet(true)}
                   onLaunch={launchProfile}
@@ -504,11 +550,11 @@ export function App(): JSX.Element {
 
       {toast && (
         <div
-          className="fixed right-6 px-4 py-3 rounded-lg text-sm"
+          className="fixed right-6 px-4 py-3 rounded-lg text-sm text-slate-100"
           style={{
             bottom: 56,
-            background: "rgba(15,16,22,0.92)",
-            boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08), 0 20px 60px rgba(0,0,0,0.5)",
+            background: "var(--mz-bg-elevated)",
+            boxShadow: "inset 0 0 0 1px var(--mz-border-strong), var(--mz-shadow-toast)",
             backdropFilter: "blur(20px)",
             animation: "mz-slide-up 200ms ease-out",
           }}

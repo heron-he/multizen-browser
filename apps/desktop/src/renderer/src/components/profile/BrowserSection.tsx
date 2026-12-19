@@ -68,8 +68,8 @@ export function BrowserSection({
                 style={{
                   boxShadow: selected
                     ? "inset 0 0 0 1px rgba(168,85,247,0.45)"
-                    : "inset 0 0 0 1px rgba(255,255,255,0.08)",
-                  background: selected ? "rgba(168,85,247,0.08)" : "rgba(255,255,255,0.025)",
+                    : "inset 0 0 0 1px var(--mz-border-strong)",
+                  background: selected ? "rgba(168,85,247,0.08)" : "var(--mz-bg-surface-2)",
                 }}
               >
                 <div className="text-[12px] font-medium text-slate-200">{opt.label}</div>
@@ -97,8 +97,7 @@ export function BrowserSection({
           value={startUrl}
           onChange={(e) => onStartUrl(e.target.value)}
           placeholder={DEFAULT_START_URL}
-          className="w-full px-2.5 h-9 rounded-lg bg-white/[0.03] text-[12px] text-slate-200 outline-none placeholder:text-slate-600"
-          style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)" }}
+          className="w-full px-2.5 h-9 rounded-lg mz-input-surface text-[12px] text-slate-200 outline-none placeholder:text-slate-600"
         />
       </SectionField>
 

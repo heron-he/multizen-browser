@@ -32,6 +32,8 @@ interface Props {
   profile: TileData;
   /** Chromium winding down (window closed / Stop) but not yet exited. */
   terminating?: boolean;
+  /** True while launch() is in flight (lifted to App so it survives view switches). */
+  launching?: boolean;
   onOpen: () => void;
   onLaunch: () => Promise<void> | void;
   onStop: () => Promise<void> | void;
@@ -43,6 +45,7 @@ interface Props {
 export function ProfileRow({
   profile,
   terminating = false,
+  launching = false,
   onOpen,
   onLaunch,
   onStop,
@@ -56,18 +59,26 @@ export function ProfileRow({
   const avatarTint = emojiTint(emoji);
 
   const [pending, setPending] = useState(false);
-  useEffect(() => setPending(false), [profile.isRunning]);
+  const pendingTimer = useRef<number | null>(null);
+
+  const clearPendingTimer = (): void => {
+    if (pendingTimer.current !== null) {
+      window.clearTimeout(pendingTimer.current);
+      pendingTimer.current = null;
+    }
+  };
+
+  useEffect(() => {
+    clearPendingTimer();
+    setPending(false);
+  }, [profile.isRunning]);
+
+  useEffect(() => () => clearPendingTimer(), []);
 
   async function handleLaunch(e: React.MouseEvent): Promise<void> {
     e.stopPropagation();
-    if (pending) return;
-    setPending(true);
-    try {
-      await onLaunch();
-    } catch {
-      setPending(false);
-    }
-    window.setTimeout(() => setPending(false), 5000);
+    if (launching || pending) return;
+    await onLaunch();
   }
 
   async function handleStop(e: React.MouseEvent): Promise<void> {
@@ -77,19 +88,25 @@ export function ProfileRow({
     try {
       await onStop();
     } catch {
+      clearPendingTimer();
       setPending(false);
+      return;
     }
-    window.setTimeout(() => setPending(false), 5000);
+    clearPendingTimer();
+    pendingTimer.current = window.setTimeout(() => {
+      pendingTimer.current = null;
+      setPending(false);
+    }, 5000);
   }
 
   return (
     <div
       role="row"
       onClick={onOpen}
-      className="group grid items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors hover:bg-white/[0.025]"
+      className="group grid items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors mz-hover-surface-soft"
       style={{
         gridTemplateColumns: PROFILE_TABLE_GRID_TEMPLATE,
-        borderBottom: "1px solid rgba(255,255,255,0.04)",
+        borderBottom: "1px solid var(--mz-border-subtle)",
       }}
     >
       {/* Name + avatar with state ring */}
@@ -102,7 +119,7 @@ export function ProfileRow({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 min-w-0">
-            <div className="text-[13px] font-semibold text-slate-100 truncate group-hover:text-white">
+            <div className="text-[13px] font-semibold text-slate-100 truncate">
               {profile.name}
             </div>
             <ChevronRight
@@ -148,8 +165,8 @@ export function ProfileRow({
             key={t}
             className="mz-pill mono text-slate-400 truncate"
             style={{
-              background: "rgba(255,255,255,0.04)",
-              boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.05)",
+              background: "var(--mz-bg-surface-4)",
+              boxShadow: "inset 0 0 0 1px var(--mz-border-soft)",
               maxWidth: 90,
             }}
           >
@@ -161,6 +178,17 @@ export function ProfileRow({
             +{profile.tags.length - 3}
           </span>
         )}
+      </div>
+
+      {/* Notes */}
+      <div
+        className={cn(
+          "text-[12px] truncate",
+          profile.notes?.trim() ? "text-slate-400" : "text-slate-600",
+        )}
+        title={profile.notes?.trim() || undefined}
+      >
+        {profile.notes?.trim() ? profile.notes.trim().replace(/\s+/g, " ") : "—"}
       </div>
 
       {/* Last opened */}
@@ -175,7 +203,7 @@ export function ProfileRow({
       <div
         className={cn(
           "flex items-center justify-end gap-1.5 transition-opacity",
-          isRunning || terminating ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+          isRunning || terminating || launching ? "opacity-100" : "opacity-0 group-hover:opacity-100",
         )}
       >
         {terminating ? (
@@ -192,11 +220,17 @@ export function ProfileRow({
           <Button
             variant="accent"
             size="sm"
-            disabled={pending}
+            disabled={launching || pending}
             onClick={handleLaunch}
-            leftIcon={<Play size={10} fill="currentColor" strokeWidth={0} />}
+            leftIcon={
+              launching ? (
+                <Loader2 size={9} className="animate-spin" />
+              ) : (
+                <Play size={10} fill="currentColor" strokeWidth={0} />
+              )
+            }
           >
-            {pending ? "…" : "Launch"}
+            {launching || pending ? "…" : "Launch"}
           </Button>
         ) : (
           <Button
@@ -221,9 +255,9 @@ function PillForState({ profile }: { profile: TileData }): JSX.Element {
       <span
         className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md mono text-[10px] truncate"
         style={{
-          background: "rgba(168,85,247,0.10)",
-          color: "#c084fc",
-          boxShadow: "inset 0 0 0 1px rgba(168,85,247,0.20)",
+          background: "var(--mz-accent-bg)",
+          color: "var(--mz-accent-fg)",
+          boxShadow: "inset 0 0 0 1px var(--mz-accent-ring)",
         }}
         title={profile.lastTool ?? "ai-driven"}
       >
@@ -367,9 +401,9 @@ function RowMenu({
               style={{
                 top: coords.top,
                 right: coords.right,
-                background: "rgba(15,16,22,0.98)",
+                background: "var(--mz-bg-elevated-strong)",
                 boxShadow:
-                  "inset 0 0 0 1px rgba(255,255,255,0.08), 0 20px 40px rgba(0,0,0,0.6)",
+                  "inset 0 0 0 1px var(--mz-border-strong), var(--mz-shadow-popover)",
                 backdropFilter: "blur(20px)",
               }}
             >
@@ -379,7 +413,7 @@ function RowMenu({
               <MenuItem onClick={() => { setOpen(false); onExport(); }}>
                 Export archive…
               </MenuItem>
-              <div style={{ height: 1, margin: "4px 0", background: "rgba(255,255,255,0.06)" }} />
+              <div style={{ height: 1, margin: "4px 0", background: "var(--mz-border)" }} />
               <MenuItem onClick={() => { setOpen(false); onDelete(); }} tone="danger">
                 Delete profile
               </MenuItem>
@@ -412,7 +446,7 @@ function MenuItem({
         onClick();
       }}
       className={cn(
-        "w-full text-left px-3 py-1.5 text-[12px] cursor-pointer transition-colors hover:bg-white/[0.05]",
+        "w-full text-left px-3 py-1.5 text-[12px] cursor-pointer transition-colors mz-hover-surface",
         tone === "danger" ? "text-red-400" : "text-slate-200",
       )}
     >

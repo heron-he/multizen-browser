@@ -1,6 +1,7 @@
 import type { JSX } from "react";
-import { Search, Settings as SettingsIcon } from "lucide-react";
+import { Moon, Search, Settings as SettingsIcon, Sun } from "lucide-react";
 import { Cube, Pill, Kbd } from "../atoms";
+import { useTheme } from "../../lib/theme";
 
 interface Props {
   totalCount: number;
@@ -11,15 +12,18 @@ interface Props {
 }
 
 export function TopBar({ totalCount, runningCount, mcpUrl, onCmdK, onSettings }: Props): JSX.Element {
+  const { resolved, toggleTheme } = useTheme();
+  const isLight = resolved === "light";
+
   return (
     <div
       className="drag-region flex items-center gap-3.5 relative flex-shrink-0"
       style={{
         height: 44,
         padding: "0 14px",
-        background: "rgba(10,11,15,0.7)",
+        background: "var(--mz-bg-topbar)",
         backdropFilter: "blur(20px)",
-        borderBottom: "1px solid rgba(255,255,255,0.05)",
+        borderBottom: "1px solid var(--mz-border-soft)",
       }}
     >
       {/* macOS spacer for native traffic lights (we use titleBarStyle: hiddenInset) */}
@@ -42,8 +46,8 @@ export function TopBar({ totalCount, runningCount, mcpUrl, onCmdK, onSettings }:
           margin: "0 auto",
           padding: "6px 12px",
           borderRadius: 10,
-          background: "rgba(255,255,255,0.03)",
-          boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
+          background: "var(--mz-bg-surface-3)",
+          boxShadow: "inset 0 0 0 1px var(--mz-border)",
         }}
       >
         <Search size={14} className="text-slate-500" />
@@ -67,8 +71,17 @@ export function TopBar({ totalCount, runningCount, mcpUrl, onCmdK, onSettings }:
         </Pill>
         <button
           type="button"
+          onClick={toggleTheme}
+          title={isLight ? "Switch to dark mode" : "Switch to light mode"}
+          className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 mz-hover-surface hover:text-slate-200 transition-colors"
+          aria-label={isLight ? "Switch to dark mode" : "Switch to light mode"}
+        >
+          {isLight ? <Moon size={14} /> : <Sun size={14} />}
+        </button>
+        <button
+          type="button"
           onClick={onSettings}
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-white/5 hover:text-slate-200 transition-colors"
+          className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 mz-hover-surface hover:text-slate-200 transition-colors"
           aria-label="Settings"
         >
           <SettingsIcon size={14} />

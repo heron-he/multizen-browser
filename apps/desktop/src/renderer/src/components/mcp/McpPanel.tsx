@@ -1,6 +1,6 @@
-import { useMemo, useState, type JSX } from "react";
-import { Check, Copy, Plug, Sparkles, Terminal } from "lucide-react";
-import type { ActivityEvent, ProfileSummary } from "../../types";
+import { useEffect, useMemo, useState, type JSX } from "react";
+import { Check, Copy, Play, Plug, RefreshCw, Sparkles, Terminal } from "lucide-react";
+import type { ActivityEvent, McpServerStatus, ProfileSummary } from "../../types";
 import { Pill, Flag, ccFromTimezone } from "../atoms";
 import { formatTime } from "../../lib/relativeTime";
 
@@ -49,8 +49,8 @@ export function McpPanel({ events, profiles, mcpUrl, mcpToken }: Props): JSX.Ele
             style={{
               padding: 40,
               borderRadius: 18,
-              background: "rgba(255,255,255,0.02)",
-              boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.05)",
+              background: "var(--mz-bg-surface-1)",
+              boxShadow: "inset 0 0 0 1px var(--mz-border-soft)",
             }}
           >
             <div className="text-[13px] font-semibold text-slate-100">No agent calls yet</div>
@@ -83,11 +83,65 @@ function ConnectCard({
   baseUrl: string | null;
   token: string | null;
 }): JSX.Element {
-  const off = baseUrl === null;
-  const base = (baseUrl ?? "http://127.0.0.1:7777").replace(/\/$/, "");
+  const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
+
+  useEffect(() => {
+    if (!window.multizen) return;
+    void window.multizen.mcp.status().then(setMcpStatus).catch(() => {});
+    return window.multizen.mcp.onStatus(setMcpStatus);
+  }, []);
+
+  async function checkStatus(): Promise<void> {
+    if (!window.multizen || checking) return;
+    setChecking(true);
+    try {
+      setMcpStatus(await window.multizen.mcp.status());
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function startMcp(): Promise<void> {
+    if (!window.multizen || starting) return;
+    setStarting(true);
+    try {
+      setMcpStatus(await window.multizen.mcp.start());
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function stopMcp(): Promise<void> {
+    if (!window.multizen || stopping) return;
+    setStopping(true);
+    try {
+      setMcpStatus(await window.multizen.mcp.stop());
+    } finally {
+      setStopping(false);
+    }
+  }
+
+  async function restartMcp(): Promise<void> {
+    if (!window.multizen || starting) return;
+    setStarting(true);
+    try {
+      setMcpStatus(await window.multizen.mcp.restart());
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  const effectiveUrl = mcpStatus ? mcpStatus.url : baseUrl;
+  const effectiveToken = mcpStatus ? mcpStatus.authToken : token;
+  const off = effectiveUrl === null;
+  const unhealthy = !off && mcpStatus !== null && !mcpStatus.healthy;
+  const base = (effectiveUrl ?? `http://127.0.0.1:${mcpStatus?.port ?? 7777}`).replace(/\/$/, "");
   const httpUrl = `${base}/mcp`; // Streamable HTTP — the current MCP transport
   const sseUrl = `${base}/sse`; // legacy HTTP+SSE, kept for older clients
-  const bearer = token ?? "<token>"; // placeholder only if the server is off
+  const bearer = effectiveToken ?? "<token>"; // placeholder only if the server is off
 
   // Modern clients speak Streamable HTTP directly by URL — no Node bridge.
   // Codex uses TOML; Cursor/Cline/Continue use JSON with a `url`. Stdio-only
@@ -154,8 +208,8 @@ function ConnectCard({
     <div
       style={{
         borderRadius: 18,
-        background: "rgba(255,255,255,0.025)",
-        boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06), 0 24px 48px -24px rgba(0,0,0,0.5)",
+        background: "var(--mz-bg-surface-2)",
+        boxShadow: "inset 0 0 0 1px var(--mz-border), var(--mz-shadow-tile)",
         padding: 18,
       }}
     >
@@ -166,30 +220,90 @@ function ConnectCard({
             width: 30,
             height: 30,
             borderRadius: 9,
-            background: "rgba(168,85,247,0.12)",
-            color: "#c084fc",
-            boxShadow: "inset 0 0 0 1px rgba(168,85,247,0.22)",
+            background: "var(--mz-accent-bg-mid)",
+            color: "var(--mz-accent-fg)",
+            boxShadow: "inset 0 0 0 1px var(--mz-accent-ring)",
           }}
         >
           <Plug size={15} strokeWidth={1.75} />
         </div>
         <div className="text-[13px] font-semibold text-slate-100">Connect an agent</div>
         <div className="ml-auto flex items-center gap-2">
+          <button
+            type="button"
+            disabled={checking}
+            onClick={() => void checkStatus()}
+            className="btn-secondary px-2.5 h-[26px] text-[11px] rounded-[8px] inline-flex items-center gap-1.5"
+            title="Check MCP server status (/healthz)"
+          >
+            <RefreshCw size={11} className={checking ? "animate-spin" : ""} />
+            {checking ? "Checking…" : "Check status"}
+          </button>
+          {off ? (
+            <button
+              type="button"
+              disabled={starting}
+              onClick={() => void startMcp()}
+              className="btn-brand px-2.5 h-[26px] text-[11px] rounded-[8px] inline-flex items-center gap-1.5"
+            >
+              <Play size={10} fill="currentColor" strokeWidth={0} />
+              {starting ? "Starting…" : "Start MCP"}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={starting || stopping}
+                onClick={() => void restartMcp()}
+                className="btn-secondary px-2.5 h-[26px] text-[11px] rounded-[8px] inline-flex items-center gap-1.5"
+                title="Restart MCP server"
+              >
+                <RefreshCw size={10} className={starting ? "animate-spin" : ""} />
+                {starting ? "Restarting…" : "Restart"}
+              </button>
+              <button
+                type="button"
+                disabled={stopping || starting}
+                onClick={() => void stopMcp()}
+                className="btn-ghost px-2.5 h-[26px] text-[11px] rounded-[8px] text-red-300"
+                title="Stop MCP server"
+              >
+                {stopping ? "Stopping…" : "Stop"}
+              </button>
+            </>
+          )}
           {!off && <CopyPromptButton prompt={llmPrompt} />}
           {off ? (
             <Pill kind="idle">server off</Pill>
+          ) : unhealthy ? (
+            <Pill kind="error" dot>unhealthy</Pill>
           ) : (
             <Pill kind="running" dot>listening</Pill>
           )}
         </div>
       </div>
 
+      {mcpStatus?.lastError && (
+        <div
+          className="mb-3 px-3 py-2 rounded-lg text-[11.5px] text-red-300 mono"
+          style={{
+            background: "rgba(239,68,68,0.06)",
+            boxShadow: "inset 0 0 0 1px rgba(239,68,68,0.25)",
+          }}
+        >
+          {mcpStatus.lastError}
+        </div>
+      )}
+
       {off ? (
-        <div className="text-[12px] text-slate-400 leading-relaxed">
-          The MCP server is disabled. Turn on{" "}
-          <span className="text-slate-200 font-medium">Auto-start MCP HTTP transport</span> in{" "}
-          <span className="text-slate-200 font-medium">Settings</span> to get a connection
-          endpoint.
+        <div className="text-[12px] text-slate-400 leading-relaxed flex flex-wrap items-center gap-2">
+          <span>
+            The MCP server is not running on port{" "}
+            <span className="mono text-slate-300">:{mcpStatus?.port ?? 7777}</span>. Click{" "}
+            <span className="text-slate-200 font-medium">Start MCP</span> to enable it now, or turn
+            on <span className="text-slate-200 font-medium">Auto-start MCP HTTP transport</span> in{" "}
+            <span className="text-slate-200 font-medium">Settings</span>.
+          </span>
         </div>
       ) : (
         <>
@@ -213,6 +327,13 @@ function ConnectCard({
             configs below already include it. Keep it secret; anyone with it can drive your
             profiles.
           </div>
+
+          {!off && mcpStatus?.checkedAt && (
+            <div className="mt-3 text-[10px] mono text-slate-600">
+              Last checked: {formatTime(mcpStatus.checkedAt)} ·{" "}
+              {mcpStatus.healthy ? "healthy (/healthz ok)" : "unreachable"}
+            </div>
+          )}
 
           {/* Steps */}
           <ol className="mt-4 space-y-2">
@@ -275,9 +396,9 @@ function Step({ n, children }: { n: number; children: React.ReactNode }): JSX.El
           height: 18,
           borderRadius: 6,
           marginTop: 1,
-          background: "rgba(255,255,255,0.05)",
-          boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)",
-          color: "#94a3b8",
+          background: "var(--mz-bg-surface-5)",
+          boxShadow: "inset 0 0 0 1px var(--mz-border-strong)",
+          color: "var(--mz-text-muted)",
         }}
       >
         {n}
@@ -313,8 +434,8 @@ function CopyRow({
       className="flex items-start gap-2"
       style={{
         borderRadius: 10,
-        background: "rgba(0,0,0,0.25)",
-        boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
+        background: "var(--mz-bg-code)",
+        boxShadow: "inset 0 0 0 1px var(--mz-border)",
         padding: block ? "10px 10px 10px 12px" : "9px 9px 9px 12px",
       }}
     >
@@ -326,7 +447,7 @@ function CopyRow({
           margin: 0,
           fontSize: block ? 11 : 12,
           lineHeight: 1.5,
-          color: "#cbd5e1",
+          color: "var(--mz-text-secondary)",
           whiteSpace: block ? "pre" : "nowrap",
           overflowX: "auto",
         }}
@@ -342,11 +463,11 @@ function CopyRow({
           width: 28,
           height: 28,
           borderRadius: 8,
-          background: copied ? "rgba(16,185,129,0.14)" : "rgba(255,255,255,0.04)",
+          background: copied ? "var(--mz-success-bg-hover)" : "var(--mz-bg-surface-4)",
           boxShadow: copied
-            ? "inset 0 0 0 1px rgba(16,185,129,0.3)"
-            : "inset 0 0 0 1px rgba(255,255,255,0.08)",
-          color: copied ? "#6ee7b7" : "#94a3b8",
+            ? "inset 0 0 0 1px var(--mz-success-ring)"
+            : "inset 0 0 0 1px var(--mz-border-strong)",
+          color: copied ? "var(--mz-success-fg-soft)" : "var(--mz-text-muted)",
         }}
       >
         {copied ? <Check size={13} /> : <Copy size={13} />}
@@ -385,11 +506,11 @@ function CopyPromptButton({ prompt }: { prompt: string }): JSX.Element {
         borderRadius: 8,
         fontSize: 11,
         fontWeight: 600,
-        background: copied ? "rgba(16,185,129,0.14)" : "rgba(168,85,247,0.12)",
+        background: copied ? "var(--mz-success-bg-hover)" : "var(--mz-accent-bg-mid)",
         boxShadow: copied
-          ? "inset 0 0 0 1px rgba(16,185,129,0.3)"
-          : "inset 0 0 0 1px rgba(168,85,247,0.24)",
-        color: copied ? "#6ee7b7" : "#c084fc",
+          ? "inset 0 0 0 1px var(--mz-success-ring)"
+          : "inset 0 0 0 1px var(--mz-accent-ring)",
+        color: copied ? "var(--mz-success-fg-soft)" : "var(--mz-accent-fg)",
       }}
     >
       {copied ? <Check size={12} /> : <Sparkles size={12} />}
@@ -415,7 +536,7 @@ function PageRow({
       className="flex items-start gap-3"
       style={{
         padding: "12px 18px",
-        borderBottom: isLast ? "none" : "1px solid rgba(255,255,255,0.04)",
+        borderBottom: isLast ? "none" : "1px solid var(--mz-border-subtle)",
         background: event.status === "pending" ? "rgba(168,85,247,0.04)" : undefined,
       }}
     >

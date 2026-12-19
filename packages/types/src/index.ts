@@ -218,6 +218,8 @@ export interface Profile {
 export interface ProfileSummary {
   id: ProfileId;
   name: string;
+  /** Optional profile notes (denormalised so list view can display a Notes column). */
+  notes?: string;
   tags: string[];
   lastOpenedAt?: string;
   isRunning: boolean;

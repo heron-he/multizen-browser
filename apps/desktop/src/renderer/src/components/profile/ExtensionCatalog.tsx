@@ -47,9 +47,7 @@ export function ExtensionCatalog({
 
   return (
     <div className="space-y-2.5">
-      <div className="flex items-center gap-2 px-2.5 h-9 rounded-lg bg-white/[0.03]"
-        style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)" }}
-      >
+      <div className="flex items-center gap-2 px-2.5 h-9 rounded-lg mz-input-surface">
         <Search size={13} className="text-slate-500 shrink-0" />
         <input
           value={query}
@@ -76,8 +74,8 @@ export function ExtensionCatalog({
                     key={ext.id}
                     className="flex items-center gap-2.5 px-3 py-2 rounded-lg"
                     style={{
-                      background: "rgba(255,255,255,0.03)",
-                      boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
+                      background: "var(--mz-bg-surface-3)",
+                      boxShadow: "inset 0 0 0 1px var(--mz-border)",
                     }}
                   >
                     <ExtIcon id={ext.id} />

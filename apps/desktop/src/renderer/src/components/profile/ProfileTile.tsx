@@ -31,10 +31,10 @@ export interface TileData extends ProfileSummary {
 }
 
 const RING_BY_STATE: Record<TileState, string> = {
-  idle: "rgba(255,255,255,0.05)",
-  running: "rgba(16,185,129,0.30)",
-  ai: "rgba(168,85,247,0.30)",
-  error: "rgba(239,68,68,0.30)",
+  idle: "var(--mz-border-soft)",
+  running: "rgba(16,185,129,0.34)",
+  ai: "rgba(168,85,247,0.34)",
+  error: "rgba(239,68,68,0.34)",
 };
 
 // Use a transparent shadow for idle instead of "none". CSS does not
@@ -55,6 +55,8 @@ interface Props {
   /** Chromium is winding down (window closed / Stop pressed) but not yet
    *  exited — show a "Terminating…" transitional state instead of "Stop". */
   terminating?: boolean;
+  /** True while launch() is in flight (lifted to App so it survives view switches). */
+  launching?: boolean;
   onOpen: () => void;
   onLaunch: () => Promise<void> | void;
   onStop: () => Promise<void> | void;
@@ -65,6 +67,7 @@ interface Props {
 export function ProfileTile({
   profile,
   terminating = false,
+  launching = false,
   onOpen,
   onLaunch,
   onStop,
@@ -80,25 +83,27 @@ export function ProfileTile({
   // Disable Launch/Stop during the actual transition so the user can't
   // double-click and spawn a second Chromium process.
   const [pending, setPending] = useState(false);
+  const pendingTimer = useRef<number | null>(null);
+
+  const clearPendingTimer = (): void => {
+    if (pendingTimer.current !== null) {
+      window.clearTimeout(pendingTimer.current);
+      pendingTimer.current = null;
+    }
+  };
 
   // When the running-state actually flips, clear the pending lock.
   // (External close, MCP-triggered launch, etc. should also unlock.)
   useEffect(() => {
+    clearPendingTimer();
     setPending(false);
   }, [profile.isRunning]);
 
+  useEffect(() => () => clearPendingTimer(), []);
+
   async function handleLaunch(): Promise<void> {
-    if (pending) return;
-    setPending(true);
-    try {
-      await onLaunch();
-    } catch {
-      setPending(false);
-    }
-    // pending lifts when isRunning flips via the effect above.
-    // Safety net: if the launch never produced a state change (e.g. error toast),
-    // unlock after 5s so the button doesn't stay disabled forever.
-    window.setTimeout(() => setPending(false), 5000);
+    if (launching || pending) return;
+    await onLaunch();
   }
 
   async function handleStop(): Promise<void> {
@@ -107,9 +112,15 @@ export function ProfileTile({
     try {
       await onStop();
     } catch {
+      clearPendingTimer();
       setPending(false);
+      return;
     }
-    window.setTimeout(() => setPending(false), 5000);
+    clearPendingTimer();
+    pendingTimer.current = window.setTimeout(() => {
+      pendingTimer.current = null;
+      setPending(false);
+    }, 5000);
   }
 
   return (
@@ -117,8 +128,8 @@ export function ProfileTile({
       className="flex flex-col gap-2.5 p-3.5 relative transition-all h-full"
       style={{
         borderRadius: 18,
-        background: "rgba(255,255,255,0.025)",
-        boxShadow: `inset 0 0 0 1px ${RING_BY_STATE[profile.state]}, 0 24px 48px -16px rgba(0,0,0,0.5), ${GLOW_BY_STATE[profile.state]}`,
+        background: "var(--mz-bg-surface-2)",
+        boxShadow: `inset 0 0 0 1px ${RING_BY_STATE[profile.state]}, var(--mz-shadow-tile), ${GLOW_BY_STATE[profile.state]}`,
         backdropFilter: "blur(20px)",
         transitionTimingFunction: "cubic-bezier(0.2,0.8,0.2,1)",
         transitionDuration: "180ms",
@@ -136,16 +147,16 @@ export function ProfileTile({
             <span
               className="absolute -right-1 -bottom-1 w-4 h-4 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
               style={{
-                background: "#12141a",
-                color: "#8b93a3",
-                boxShadow: "0 0 0 2px #0b0c10, inset 0 0 0 1px rgba(255,255,255,0.08)",
+                background: "var(--mz-bg-pencil)",
+                color: "var(--mz-pencil-fg)",
+                boxShadow: "0 0 0 2px var(--mz-pencil-ring), inset 0 0 0 1px var(--mz-border-strong)",
               }}
             >
               <Pencil size={8} strokeWidth={2} />
             </span>
           </div>
           <div className="min-w-0">
-            <div className="font-semibold text-[13px] leading-tight text-slate-100 truncate hover:text-white transition-colors">
+            <div className="font-semibold text-[13px] leading-tight text-slate-100 truncate transition-colors">
               {profile.name}
             </div>
             <div className="mono text-[10px] text-slate-600 mt-[3px] truncate">
@@ -164,8 +175,8 @@ export function ProfileTile({
               key={t}
               className="mz-pill mono text-slate-400"
               style={{
-                background: "rgba(255,255,255,0.04)",
-                boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.05)",
+                background: "var(--mz-bg-surface-4)",
+                boxShadow: "inset 0 0 0 1px var(--mz-border-soft)",
               }}
             >
               {t}
@@ -224,11 +235,17 @@ export function ProfileTile({
             variant="accent"
             size="md"
             fullWidth
-            disabled={pending}
+            disabled={launching || pending}
             onClick={handleLaunch}
-            leftIcon={<Play size={11} fill="currentColor" strokeWidth={0} />}
+            leftIcon={
+              launching ? (
+                <Loader2 size={11} className="animate-spin" />
+              ) : (
+                <Play size={11} fill="currentColor" strokeWidth={0} />
+              )
+            }
           >
-            {pending ? "Launching…" : "Launch"}
+            {launching || pending ? "Launching…" : "Launch"}
           </Button>
         ) : (
           <Button
@@ -260,7 +277,7 @@ function ProxyHealthRow({ profile }: { profile: TileData }): JSX.Element {
     return (
       <div
         className="flex items-center gap-2 px-2.5 py-2 rounded-[11px]"
-        style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)" }}
+        style={{ boxShadow: "inset 0 0 0 1px var(--mz-border)" }}
       >
         <span className="text-[12px] font-semibold text-slate-400 truncate">Direct — no proxy</span>
         <span className="ml-auto mono text-[10px] text-slate-600">host DNS</span>
@@ -294,7 +311,7 @@ function ProxyHealthRow({ profile }: { profile: TileData }): JSX.Element {
       style={
         isError
           ? { background: "rgba(239,68,68,0.06)", boxShadow: "inset 0 0 0 1px rgba(239,68,68,0.22)" }
-          : { background: "rgba(255,255,255,0.028)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.08)" }
+          : { background: "var(--mz-bg-surface-2)", boxShadow: "inset 0 0 0 1px var(--mz-border-strong)" }
       }
     >
       <span
@@ -326,7 +343,7 @@ function ProxyHealthRow({ profile }: { profile: TileData }): JSX.Element {
       {health.status === "checking" && (
         <span
           className="ml-auto inline-flex items-center gap-1.5 text-[11px] font-semibold"
-          style={{ color: "#f5b34a" }}
+          style={{ color: "var(--mz-warning-fg-soft)" }}
         >
           <Loader2 size={12} className="animate-spin" />
           Checking…
@@ -442,9 +459,9 @@ function ActionMenu({
               style={{
                 top: coords.top,
                 right: coords.right,
-                background: "rgba(15,16,22,0.98)",
+                background: "var(--mz-bg-elevated-strong)",
                 boxShadow:
-                  "inset 0 0 0 1px rgba(255,255,255,0.08), 0 20px 40px rgba(0,0,0,0.6)",
+                  "inset 0 0 0 1px var(--mz-border-strong), var(--mz-shadow-popover)",
                 backdropFilter: "blur(20px)",
               }}
             >
@@ -454,7 +471,7 @@ function ActionMenu({
               <MenuItem onClick={() => { setOpen(false); onExport(); }}>
                 Export archive…
               </MenuItem>
-              <div style={{ height: 1, margin: "4px 0", background: "rgba(255,255,255,0.06)" }} />
+              <div style={{ height: 1, margin: "4px 0", background: "var(--mz-border)" }} />
               <MenuItem onClick={() => { setOpen(false); onDelete(); }} tone="danger">
                 Delete profile
               </MenuItem>
@@ -480,7 +497,7 @@ function MenuItem({
       type="button"
       onClick={onClick}
       className={cn(
-        "w-full text-left px-3 py-1.5 text-[12px] cursor-pointer transition-colors hover:bg-white/[0.05]",
+        "w-full text-left px-3 py-1.5 text-[12px] cursor-pointer transition-colors mz-hover-surface",
         tone === "danger" ? "text-red-400" : "text-slate-200",
       )}
     >

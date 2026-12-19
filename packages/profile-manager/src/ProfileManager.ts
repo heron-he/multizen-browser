@@ -93,13 +93,14 @@ export class ProfileManager {
   list(): ProfileSummary[] {
     const rows = this.db
       .prepare(
-        `SELECT id, name, tags, last_opened_at, proxy, fingerprint, proxy_country, icon, engine
+        `SELECT id, name, notes, tags, last_opened_at, proxy, fingerprint, proxy_country, icon, engine
          FROM profiles ORDER BY updated_at DESC`,
       )
       .all() as Pick<
       ProfileRow,
       | "id"
       | "name"
+      | "notes"
       | "tags"
       | "last_opened_at"
       | "proxy"
@@ -113,6 +114,7 @@ export class ProfileManager {
       return {
         id: r.id,
         name: r.name,
+        notes: r.notes ?? undefined,
         tags: JSON.parse(r.tags) as string[],
         lastOpenedAt: r.last_opened_at ?? undefined,
         isRunning: false,

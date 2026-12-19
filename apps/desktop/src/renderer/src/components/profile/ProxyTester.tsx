@@ -114,9 +114,9 @@ function ResultCard({ result }: { result: ProxyGeoResult }): JSX.Element {
  *  because this is a round-trip THROUGH the proxy to a geo API, and residential
  *  proxies routinely sit around a second. */
 function latencyColor(ms: number): string {
-  if (ms < 1000) return "#34d399"; // emerald-400
-  if (ms < 2500) return "#fbbf24"; // amber-400
-  return "#f87171"; // red-400
+  if (ms < 1000) return "var(--mz-success-fg)";
+  if (ms < 2500) return "var(--mz-warning-fg)";
+  return "var(--mz-danger-fg-alt)";
 }
 
 function ErrorCard({ message }: { message: string }): JSX.Element {

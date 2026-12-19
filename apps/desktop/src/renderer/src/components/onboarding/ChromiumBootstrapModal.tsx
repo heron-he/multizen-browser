@@ -28,13 +28,13 @@ export function ChromiumBootstrapModal(): JSX.Element | null {
   return (
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center"
-      style={{ background: "rgba(5,6,10,0.7)", backdropFilter: "blur(12px)" }}
+      style={{ background: "var(--mz-bg-backdrop-strong)", backdropFilter: "blur(12px)" }}
     >
       <div
         className="rounded-2xl p-6 w-full max-w-md mx-6"
         style={{
-          background: "rgba(15,16,22,0.95)",
-          boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.10), 0 30px 80px rgba(0,0,0,0.6)",
+          background: "var(--mz-bg-update-info)",
+          boxShadow: "inset 0 0 0 1px var(--mz-border-high), var(--mz-shadow-dialog)",
         }}
       >
         <div className="flex items-center gap-3 mb-4">
@@ -126,7 +126,7 @@ function Body({ status }: { status: ChromiumStatus }): JSX.Element {
       <>
         <div
           className="relative h-2 rounded-full overflow-hidden mb-3"
-          style={{ background: "rgba(255,255,255,0.06)" }}
+          style={{ background: "var(--mz-bg-surface-6)" }}
         >
           <div
             className="absolute inset-y-0 left-0 transition-[width] duration-200"
