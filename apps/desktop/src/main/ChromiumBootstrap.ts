@@ -64,10 +64,13 @@ interface BootstrapEvents {
 }
 
 // /releases (not /releases/latest) — CloakBrowser ships per-platform
-// builds at different cadences (Linux/Win on 146.x, macOS still on 145.x).
-// We walk newest → oldest looking for the first release that has an
-// asset for the current platform.
-const CLOAKBROWSER_API = "https://api.github.com/repos/CloakHQ/CloakBrowser/releases?per_page=30";
+// builds at different cadences, and its paid `-pro` releases publish only
+// SHA256SUMS (no downloadable binaries). Free per-platform builds still
+// live on older, non-pro releases (macOS/Windows on 145.x), which drift
+// past the first page as new `-pro` releases land — so pull a full page
+// (100) and walk newest → oldest looking for the first allowed release
+// that has an asset for the current platform.
+const CLOAKBROWSER_API = "https://api.github.com/repos/CloakHQ/CloakBrowser/releases?per_page=100";
 
 interface CloakBrowserAsset {
   name: string;
@@ -697,6 +700,9 @@ export class ChromiumBootstrap extends EventEmitter {
     // Walk newest → oldest, return first release that has our platform's
     // asset. Releases are listed sorted by created_at desc by GitHub.
     for (const release of releases) {
+      // Paid CloakHQ releases (`…-pro`) require a paid subscription and ship
+      // no public binaries; never select them for install or auto-update.
+      if (/-pro$/i.test(release.tag_name)) continue;
       const asset = release.assets.find((a) => a.name === assetName);
       if (asset) {
         const sums = release.assets.find((a) => a.name === "SHA256SUMS");
